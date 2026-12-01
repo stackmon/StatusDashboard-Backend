@@ -869,7 +869,7 @@ func cleanupOpenIncidents(t *testing.T, r *gin.Engine) {
 	for _, inc := range incidents {
 		if inc.EndDate == nil {
 			// Close open incidents
-			endDate := time.Now().Add(-time.Hour).UTC()
+			endDate := inc.StartDate.Add(time.Millisecond).UTC()
 			inc.EndDate = &endDate
 			v2PatchIncident(t, r, inc)
 		} else if inc.Type == event.TypeMaintenance {
