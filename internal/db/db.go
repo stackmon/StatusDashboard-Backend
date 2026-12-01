@@ -288,7 +288,7 @@ func (db *DB) GetIncident(ctx context.Context, id int) (*Incident, error) {
 // WithTx runs fn inside a single transaction on the shared connection pool.
 // Callers use it to write a business change and enqueue its notification atomically.
 func (db *DB) WithTx(ctx context.Context, fn func(tx *Tx) error) error {
-	tx, err := db.begin(ctx)
+	tx, err := db.begin(ctx, nil)
 	if err != nil {
 		return err
 	}

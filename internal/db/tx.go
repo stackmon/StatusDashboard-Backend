@@ -48,8 +48,8 @@ func (db *DB) rawFor(tx *Tx) entsql.ExecQuerier {
 }
 
 // begin starts a transaction whose Ent client and raw executor share one connection.
-func (db *DB) begin(ctx context.Context) (*Tx, error) {
-	sqlTx, err := db.sql.BeginTx(ctx, nil)
+func (db *DB) begin(ctx context.Context, opts *sql.TxOptions) (*Tx, error) {
+	sqlTx, err := db.sql.BeginTx(ctx, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -62,6 +62,13 @@ func (db *DB) begin(ctx context.Context) (*Tx, error) {
 		driver: driver,
 		sqlTx:  sqlTx,
 	}, nil
+}
+
+// beginRead starts a read-only REPEATABLE READ transaction. READ COMMITTED takes
+// a new snapshot per statement, so related reads could observe different points
+// in time; REPEATABLE READ holds one snapshot for the whole transaction.
+func (db *DB) beginRead(ctx context.Context) (*Tx, error) {
+	return db.begin(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 }
 
 func (tx *Tx) commit() error {
@@ -82,7 +89,7 @@ func (db *DB) execWithTx(
 		return fn(tx.client, tx.driver)
 	}
 
-	t, err := db.begin(ctx)
+	t, err := db.begin(ctx, nil)
 	if err != nil {
 		return err
 	}

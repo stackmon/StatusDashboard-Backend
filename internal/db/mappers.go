@@ -117,6 +117,12 @@ const incidentStatusChunkSize = 1000
 // schema has no status edge (production carries no foreign key on
 // incident_status), so callers attach the result themselves.
 func (db *DB) statusesByIncident(ctx context.Context, ids []int) (map[int][]IncidentStatus, error) {
+	return loadIncidentStatuses(ctx, db.e, ids)
+}
+
+func loadIncidentStatuses(
+	ctx context.Context, client *ent.Client, ids []int,
+) (map[int][]IncidentStatus, error) {
 	grouped := make(map[int][]IncidentStatus, len(ids))
 	if len(ids) == 0 {
 		return grouped, nil
@@ -125,7 +131,7 @@ func (db *DB) statusesByIncident(ctx context.Context, ids []int) (map[int][]Inci
 	for start := 0; start < len(ids); start += incidentStatusChunkSize {
 		end := min(start+incidentStatusChunkSize, len(ids))
 
-		rows, err := db.e.IncidentStatus.Query().
+		rows, err := client.IncidentStatus.Query().
 			Where(incidentstatus.IncidentIDIn(ids[start:end]...)).
 			Order(incidentstatus.ByID(entsql.OrderAsc())).
 			All(ctx)
