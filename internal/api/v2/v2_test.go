@@ -247,6 +247,65 @@ func TestCheckPatchDataDescriptionLength(t *testing.T) {
 	}
 }
 
+func TestCheckPatchDataResolvedAgainstStartDate(t *testing.T) {
+	start := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	impact := 2
+
+	tests := []struct {
+		name       string
+		storedDate *time.Time
+		status     event.Status
+		updateDate time.Time
+		expected   error
+	}{
+		{
+			name:       "resolution at the start date is accepted",
+			storedDate: &start,
+			status:     event.IncidentResolved,
+			updateDate: start,
+		},
+		{
+			name:       "resolution after the start date is accepted",
+			storedDate: &start,
+			status:     event.IncidentResolved,
+			updateDate: start.Add(time.Minute),
+		},
+		{
+			name:       "resolution before the start date is rejected",
+			storedDate: &start,
+			status:     event.IncidentResolved,
+			updateDate: start.Add(-time.Minute),
+			expected:   errors.ErrIncidentPatchResolvedBeforeStart,
+		},
+		{
+			name:       "an earlier update date is valid for another status",
+			storedDate: &start,
+			status:     event.IncidentAnalysing,
+			updateDate: start.Add(-time.Minute),
+		},
+		{
+			name:       "an event without a start date is not checked",
+			status:     event.IncidentResolved,
+			updateDate: start.Add(-time.Minute),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &db.Incident{Type: event.TypeIncident, Impact: &impact, StartDate: tc.storedDate}
+			incoming := &PatchIncidentData{Status: tc.status, UpdateDate: tc.updateDate}
+
+			err := checkPatchData(incoming, stored)
+
+			if tc.expected != nil {
+				require.ErrorIs(t, err, tc.expected)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
 // TestCheckPatchDataTypeChangeForbidden verifies that PATCH rejects any attempt
 // to change the event type.
 func TestCheckPatchDataTypeChangeForbidden(t *testing.T) {
