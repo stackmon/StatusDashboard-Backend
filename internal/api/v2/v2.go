@@ -1215,6 +1215,12 @@ func reopenIncident(
 	)
 	err := dbInst.ReOpenIncident(c.Request.Context(), storedIncident)
 	if err != nil {
+		if errors.Is(err, db.ErrVersionConflict) {
+			logger.Warn("incident reopen failed: version conflict",
+				zap.Uint("event_id", storedIncident.ID))
+			apiErrors.RaiseConflictErr(c, apiErrors.ErrVersionConflict)
+			return err
+		}
 		logger.Error("incident reopen failed: database error",
 			zap.Uint("event_id", storedIncident.ID), zap.Error(err))
 		apiErrors.RaiseInternalErr(c, err)
