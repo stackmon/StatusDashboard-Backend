@@ -37,14 +37,22 @@ var ErrIncidentPatchMaintenanceStatus = errors.New("wrong status for maintenance
 var ErrIncidentPatchInfoStatus = errors.New("wrong status for info event")
 var ErrIncidentPatchIncidentStatus = errors.New("wrong status for incident")
 var ErrIncidentPatchClosedStatus = errors.New("wrong status for closed incident")
+var ErrIncidentPatchClosedMaintenanceStatus = errors.New("wrong status for closed maintenance")
 var ErrIncidentPatchOpenedStartDate = errors.New("can not change start date for open incident")
 var ErrIncidentPatchOpenedEndDateMissing = errors.New("wrong end date with resolved status")
+var ErrIncidentPatchResolvedBeforeStart = errors.New(
+	"update_date must not be earlier than start_date for a resolved event",
+)
+var ErrIncidentPatchEndDateBeforeStart = errors.New(
+	"end_date must not be earlier than start_date",
+)
 var ErrIncidentPatchImpactStatusWrong = errors.New("wrong status for changing impact")
 var ErrIncidentPatchTypeForbidden = errors.New("can not change event type")
 
 var ErrMaintenanceEndDateEmpty = errors.New("maintenance end_date is empty")
 
 var ErrUpdateTextEmpty = errors.New("text field is required")
+var ErrUpdateTextTooLong = errors.New("event update text should be 1500 characters or fewer")
 var ErrUpdateDSNotExist = errors.New("update does not exist")
 
 // Errors for maintenance validation
