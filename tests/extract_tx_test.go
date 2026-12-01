@@ -49,10 +49,12 @@ func TestExtractComponentsRollsBackOnSecondPhaseFailure(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, incOld.Components, 1)
 
-	// An empty text fails saveIncidentFull after the new incident, its statuses
-	// and the association removal were written.
-	emptyText := ""
-	incOld.Text = &emptyText
+	// An empty stored text fails saveIncidentFull after the new incident, its
+	// statuses and the association removal were written. Updating the row rather
+	// than the caller's copy also proves the extraction re-reads it in the
+	// transaction.
+	_, err = g.Exec("UPDATE incident SET text = '' WHERE id = $1", oldID)
+	require.NoError(t, err)
 
 	newText := "extracted incident " + uuid.NewString()
 	description := "extract transaction probe"
@@ -67,4 +69,73 @@ func TestExtractComponentsRollsBackOnSecondPhaseFailure(t *testing.T) {
 	assert.Equal(t, statusesBefore, tableCount(t, g, "incident_status", "TRUE"))
 	assert.Equal(t, int64(1), tableCount(t, g, "incident_component_relation",
 		"incident_id = $1 AND component_id = $2", oldID, comp.ID))
+}
+
+// TestExtractComponentsUsesFreshIncidentState changes the source incident after
+// the caller has read it and checks that the extraction works from the stored
+// row: a component and a version written by the concurrent change must survive.
+func TestExtractComponentsUsesFreshIncidentState(t *testing.T) {
+	ctx := context.Background()
+	d, _ := newNotifDB(t)
+
+	probes := make([]*db.Component, 3)
+	for i := range probes {
+		probes[i] = newProbeComponent("extract probe "+uuid.NewString(), "EU-DE")
+		_, err := d.SaveComponent(ctx, probes[i])
+		require.NoError(t, err)
+	}
+	compA, compB, compC := probes[0], probes[1], probes[2]
+
+	start := time.Now().UTC()
+	impact := 2
+	oldText := "source incident " + uuid.NewString()
+
+	oldID, err := d.SaveIncident(ctx, &db.Incident{
+		Text:       &oldText,
+		StartDate:  &start,
+		Impact:     &impact,
+		Status:     event.OutDatedSystem,
+		Type:       event.TypeIncident,
+		Components: []db.Component{*compA, *compB},
+	})
+	require.NoError(t, err)
+
+	staleOld, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+	require.Len(t, staleOld.Components, 2)
+
+	// The caller's copy is stale from here on: a concurrent writer adds a
+	// component and bumps the version before the extraction starts.
+	freshOld, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+	added := db.IncidentStatus{
+		IncidentID: oldID,
+		Status:     event.IncidentDetected,
+		Text:       "concurrent update",
+		Timestamp:  time.Now().UTC(),
+	}
+	require.NoError(t, d.AddComponentToIncident(ctx, freshOld, compC, added))
+
+	newText := "extracted incident " + uuid.NewString()
+	description := "fresh read probe"
+	inc, err := d.ExtractComponentsToNewIncident(
+		ctx, []db.Component{*compA}, staleOld, impact, newText, &description,
+	)
+	require.NoError(t, err)
+	require.Len(t, inc.Components, 1)
+	assert.Equal(t, compA.ID, inc.Components[0].ID)
+
+	after, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []uint{compB.ID, compC.ID}, incidentComponentIDs(after))
+	assert.Equal(t, *freshOld.Version, *after.Version,
+		"the extraction must keep the version written by the concurrent change")
+}
+
+func incidentComponentIDs(inc *db.Incident) []uint {
+	ids := make([]uint, len(inc.Components))
+	for i := range inc.Components {
+		ids[i] = inc.Components[i].ID
+	}
+	return ids
 }

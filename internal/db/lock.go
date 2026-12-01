@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"slices"
 
 	entsql "entgo.io/ent/dialect/sql"
 )
@@ -45,4 +46,22 @@ func (db *DB) WithAdvisoryLock(ctx context.Context, key int64, fn func(context.C
 func lockComponentName(ctx context.Context, raw entsql.ExecQuerier, name, region string) error {
 	_, err := raw.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtext($1))", name+"|"+region)
 	return err
+}
+
+// lockIncidentRows takes row locks on the given incidents until the surrounding
+// transaction ends. Rows are locked in ascending id order so transactions that
+// touch the same pair cannot deadlock.
+func lockIncidentRows(ctx context.Context, raw entsql.ExecQuerier, ids ...uint) error {
+	ordered := slices.Clone(ids)
+	slices.Sort(ordered)
+
+	for _, id := range ordered {
+		if _, err := raw.ExecContext(
+			ctx, "SELECT id FROM incident WHERE id = $1 FOR UPDATE", int(id),
+		); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }

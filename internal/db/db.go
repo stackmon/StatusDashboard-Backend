@@ -261,7 +261,14 @@ func (db *DB) GetEventsInternal(ctx context.Context, params ...*IncidentsParams)
 }
 
 func (db *DB) GetIncident(ctx context.Context, id int) (*Incident, error) {
-	e, err := db.e.Incident.Query().
+	return db.getIncidentTx(ctx, nil, id)
+}
+
+// getIncidentTx reads an incident with its components and statuses through tx,
+// or through the pool when tx is nil.
+func (db *DB) getIncidentTx(ctx context.Context, tx *Tx, id int) (*Incident, error) {
+	c := db.clientFor(tx)
+	e, err := c.Incident.Query().
 		Where(incident.IDEQ(id)).
 		WithComponents(func(q *ent.ComponentQuery) {
 			q.Select(component.FieldID, component.FieldName)
@@ -276,11 +283,17 @@ func (db *DB) GetIncident(ctx context.Context, id int) (*Incident, error) {
 	}
 
 	inc := incidentFromEnt(e)
-	grouped, err := db.statusesByIncident(ctx, []int{e.ID})
+	statuses, err := c.IncidentStatus.Query().
+		Where(incidentstatus.IncidentID(e.ID)).
+		Order(incidentstatus.ByID(entsql.OrderAsc())).
+		All(ctx)
 	if err != nil {
 		return nil, err
 	}
-	attachStatuses([]*Incident{inc}, grouped)
+	inc.Statuses = make([]IncidentStatus, 0, len(statuses))
+	for _, status := range statuses {
+		inc.Statuses = append(inc.Statuses, incidentStatusFromEnt(status))
+	}
 
 	return inc, nil
 }
@@ -847,6 +860,49 @@ func (db *DB) MoveComponentFromOldToAnotherIncident(
 	return incNew, nil
 }
 
+// currentComponentsTx re-reads the components to extract inside the
+// transaction, preserving the caller's order. A component that disappeared
+// aborts the extraction instead of being reported with stale attributes.
+func (db *DB) currentComponentsTx(ctx context.Context, tx *Tx, comps []Component) ([]Component, error) {
+	ids := make([]int, 0, len(comps))
+	for i := range comps {
+		if comps[i].ID != 0 {
+			ids = append(ids, int(comps[i].ID))
+		}
+	}
+	if len(ids) == 0 {
+		return comps, nil
+	}
+
+	rows, err := db.clientFor(tx).Component.Query().
+		Where(component.IDIn(ids...)).
+		WithAttributes().
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	byID := make(map[int]Component, len(rows))
+	for _, row := range rows {
+		byID[row.ID] = componentFromEnt(row)
+	}
+
+	out := make([]Component, len(comps))
+	for i := range comps {
+		if comps[i].ID == 0 {
+			out[i] = comps[i]
+			continue
+		}
+		stored, ok := byID[int(comps[i].ID)]
+		if !ok {
+			return nil, ErrDBComponentDSNotExist
+		}
+		out[i] = stored
+	}
+
+	return out, nil
+}
+
 func (db *DB) ExtractComponentsToNewIncident(
 	ctx context.Context, comp []Component, incOld *Incident, impact int, text string, description *string,
 ) (*Incident, error) {
@@ -870,38 +926,33 @@ func (db *DB) ExtractComponentsToNewIncident(
 	}
 
 	err := db.WithTx(ctx, func(tx *Tx) error {
+		// The caller loaded the source incident before this transaction, so lock
+		// and re-read it: its components, statuses and version may have changed.
+		if lockErr := lockIncidentRows(ctx, db.rawFor(tx), incOld.ID); lockErr != nil {
+			return lockErr
+		}
+		freshOld, readErr := db.getIncidentTx(ctx, tx, int(incOld.ID))
+		if readErr != nil {
+			return readErr
+		}
+		*incOld = *freshOld
+
+		freshComps, readErr := db.currentComponentsTx(ctx, tx, comp)
+		if readErr != nil {
+			return readErr
+		}
+		comp = freshComps
+		inc.Components = comp
+
 		if _, saveErr := db.SaveIncidentTx(ctx, tx, inc); saveErr != nil {
 			return saveErr
 		}
 
-		for _, c := range comp {
-			inc.Statuses = append(inc.Statuses, IncidentStatus{
-				IncidentID: inc.ID,
-				Status:     event.OutDatedSystem,
-				Text:       fmt.Sprintf("%s moved from %s", c.PrintAttrs(), incOld.Link()),
-				Timestamp:  timeNow,
-			})
-		}
-
-		for _, c := range comp {
-			incOld.Statuses = append(incOld.Statuses, IncidentStatus{
-				IncidentID: incOld.ID,
-				Status:     event.OutDatedSystem,
-				Text:       fmt.Sprintf("%s moved to %s", c.PrintAttrs(), inc.Link()),
-				Timestamp:  timeNow,
-			})
-		}
+		appendExtractionStatuses(inc, incOld, comp, timeNow)
 
 		client := db.clientFor(tx)
-
-		for i := range comp {
-			if comp[i].ID == 0 {
-				continue
-			}
-			if errRemove := removeIncidentComponent(ctx, client, incOld.ID, comp[i].ID); errRemove != nil {
-				return errRemove
-			}
-			dropIncidentComponent(incOld, comp[i].ID)
+		if errRemove := detachExtractedComponents(ctx, client, incOld, comp); errRemove != nil {
+			return errRemove
 		}
 
 		if errSave := saveIncidentFull(ctx, client, inc); errSave != nil {
@@ -914,6 +965,46 @@ func (db *DB) ExtractComponentsToNewIncident(
 	}
 
 	return inc, nil
+}
+
+// appendExtractionStatuses records the move on both incidents; the following
+// saveIncidentFull calls insert the rows.
+func appendExtractionStatuses(inc, incOld *Incident, comp []Component, timeNow time.Time) {
+	for _, c := range comp {
+		inc.Statuses = append(inc.Statuses, IncidentStatus{
+			IncidentID: inc.ID,
+			Status:     event.OutDatedSystem,
+			Text:       fmt.Sprintf("%s moved from %s", c.PrintAttrs(), incOld.Link()),
+			Timestamp:  timeNow,
+		})
+	}
+
+	for _, c := range comp {
+		incOld.Statuses = append(incOld.Statuses, IncidentStatus{
+			IncidentID: incOld.ID,
+			Status:     event.OutDatedSystem,
+			Text:       fmt.Sprintf("%s moved to %s", c.PrintAttrs(), inc.Link()),
+			Timestamp:  timeNow,
+		})
+	}
+}
+
+// detachExtractedComponents removes the extracted components from the source
+// incident and from its in-memory association list.
+func detachExtractedComponents(
+	ctx context.Context, client *ent.Client, incOld *Incident, comp []Component,
+) error {
+	for i := range comp {
+		if comp[i].ID == 0 {
+			continue
+		}
+		if err := removeIncidentComponent(ctx, client, incOld.ID, comp[i].ID); err != nil {
+			return err
+		}
+		dropIncidentComponent(incOld, comp[i].ID)
+	}
+
+	return nil
 }
 
 func (db *DB) IncreaseIncidentImpact(ctx context.Context, inc *Incident, impact int) (*Incident, error) {
