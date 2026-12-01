@@ -12,11 +12,18 @@ import (
 func (db *DB) getEventsByType(
 	ctx context.Context, eventType incident.Type, order entsql.OrderTermOption,
 ) ([]*Incident, error) {
-	query := db.e.Incident.Query().
-		Where(incident.TypeEQ(eventType)).
-		Order(incident.ByID(order))
+	// incident_status has no Ent edge, so the events and their history are read
+	// in two statements; one transaction keeps them on the same snapshot.
+	tx, err := db.beginRead(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.rollback() }()
 
-	rows, err := query.All(ctx)
+	rows, err := tx.client.Incident.Query().
+		Where(incident.TypeEQ(eventType)).
+		Order(incident.ByID(order)).
+		All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -26,7 +33,7 @@ func (db *DB) getEventsByType(
 		incidents = append(incidents, incidentFromEnt(row))
 	}
 
-	grouped, err := statusesByIncident(ctx, db.e, incidentIDs(rows))
+	grouped, err := statusesByIncident(ctx, tx.client, incidentIDs(rows))
 	if err != nil {
 		return nil, err
 	}
