@@ -1337,6 +1337,10 @@ func checkPatchData(incoming *PatchIncidentData, stored *db.Incident) error {
 		return err
 	}
 
+	if incoming.EndDate != nil && stored.StartDate != nil && incoming.EndDate.Before(*stored.StartDate) {
+		return apiErrors.ErrIncidentPatchEndDateBeforeStart
+	}
+
 	if stored.Type == event.TypeMaintenance &&
 		(stored.Status == event.MaintenanceCompleted || stored.Status == event.MaintenanceCancelled) &&
 		incoming.Status != event.MaintenanceCompleted && incoming.Status != event.MaintenanceCancelled {
@@ -1344,6 +1348,13 @@ func checkPatchData(incoming *PatchIncidentData, stored *db.Incident) error {
 	}
 
 	if stored.Type == event.TypeIncident {
+		// updateFields stores the resolution time as end_date, so an update_date
+		// before start_date would invert the window the availability uses.
+		if incoming.Status == event.IncidentResolved && stored.StartDate != nil &&
+			incoming.UpdateDate.Before(*stored.StartDate) {
+			return apiErrors.ErrIncidentPatchResolvedBeforeStart
+		}
+
 		return checkPatchDataForIncident(incoming, stored)
 	}
 

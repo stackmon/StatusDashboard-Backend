@@ -40,6 +40,12 @@ var ErrIncidentPatchClosedStatus = errors.New("wrong status for closed incident"
 var ErrIncidentPatchClosedMaintenanceStatus = errors.New("wrong status for closed maintenance")
 var ErrIncidentPatchOpenedStartDate = errors.New("can not change start date for open incident")
 var ErrIncidentPatchOpenedEndDateMissing = errors.New("wrong end date with resolved status")
+var ErrIncidentPatchResolvedBeforeStart = errors.New(
+	"update_date must not be earlier than start_date for a resolved event",
+)
+var ErrIncidentPatchEndDateBeforeStart = errors.New(
+	"end_date must not be earlier than start_date",
+)
 var ErrIncidentPatchImpactStatusWrong = errors.New("wrong status for changing impact")
 var ErrIncidentPatchTypeForbidden = errors.New("can not change event type")
 

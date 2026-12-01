@@ -424,3 +424,139 @@ func TestPatchEventDescriptionTooLongHandler(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	assert.JSONEq(t, `{"errMsg":"event description should be 1500 characters or fewer"}`, w.Body.String())
 }
+
+func TestCheckPatchDataResolvedAgainstStartDate(t *testing.T) {
+	start := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	impact := 2
+
+	tests := []struct {
+		name       string
+		storedDate *time.Time
+		status     event.Status
+		updateDate time.Time
+		expected   error
+	}{
+		{
+			name:       "resolution at the start date is accepted",
+			storedDate: &start,
+			status:     event.IncidentResolved,
+			updateDate: start,
+		},
+		{
+			name:       "resolution after the start date is accepted",
+			storedDate: &start,
+			status:     event.IncidentResolved,
+			updateDate: start.Add(time.Minute),
+		},
+		{
+			name:       "resolution before the start date is rejected",
+			storedDate: &start,
+			status:     event.IncidentResolved,
+			updateDate: start.Add(-time.Minute),
+			expected:   errors.ErrIncidentPatchResolvedBeforeStart,
+		},
+		{
+			name:       "an earlier update date is valid for another status",
+			storedDate: &start,
+			status:     event.IncidentAnalysing,
+			updateDate: start.Add(-time.Minute),
+		},
+		{
+			name:       "an event without a start date is not checked",
+			status:     event.IncidentResolved,
+			updateDate: start.Add(-time.Minute),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &db.Incident{Type: event.TypeIncident, Impact: &impact, StartDate: tc.storedDate}
+			incoming := &PatchIncidentData{Status: tc.status, UpdateDate: tc.updateDate}
+
+			err := checkPatchData(incoming, stored)
+
+			if tc.expected != nil {
+				require.ErrorIs(t, err, tc.expected)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
+func TestCheckPatchDataEndDateAgainstStartDate(t *testing.T) {
+	start := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	early := start.Add(-time.Minute)
+	later := start.Add(time.Hour)
+	impact := 0
+
+	tests := []struct {
+		name        string
+		storedType  string
+		stored      event.Status
+		incoming    event.Status
+		endDate     *time.Time
+		expectedErr error
+	}{
+		{
+			name:        "maintenance end_date before start_date is rejected",
+			storedType:  event.TypeMaintenance,
+			stored:      event.MaintenancePlanned,
+			incoming:    event.MaintenancePlanned,
+			endDate:     &early,
+			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+		},
+		{
+			name:        "info end_date before start_date is rejected",
+			storedType:  event.TypeInformation,
+			stored:      event.InfoPlanned,
+			incoming:    event.InfoActive,
+			endDate:     &early,
+			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+		},
+		{
+			name:       "maintenance end_date after start_date is accepted",
+			storedType: event.TypeMaintenance,
+			stored:     event.MaintenancePlanned,
+			incoming:   event.MaintenancePlanned,
+			endDate:    &later,
+		},
+		{
+			name:       "info end_date at start_date is accepted",
+			storedType: event.TypeInformation,
+			stored:     event.InfoPlanned,
+			incoming:   event.InfoActive,
+			endDate:    &start,
+		},
+		{
+			name:       "omitted end_date is accepted",
+			storedType: event.TypeMaintenance,
+			stored:     event.MaintenancePlanned,
+			incoming:   event.MaintenancePlanned,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &db.Incident{
+				Type:      tc.storedType,
+				Impact:    &impact,
+				Status:    tc.stored,
+				StartDate: &start,
+			}
+			incoming := &PatchIncidentData{
+				Status:     tc.incoming,
+				UpdateDate: later,
+				EndDate:    tc.endDate,
+			}
+
+			err := checkPatchData(incoming, stored)
+
+			if tc.expectedErr != nil {
+				require.ErrorIs(t, err, tc.expectedErr)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
