@@ -437,10 +437,11 @@ func TestCheckPatchDataResolvedAgainstStartDate(t *testing.T) {
 		expected   error
 	}{
 		{
-			name:       "resolution at the start date is accepted",
+			name:       "resolution at the start date is rejected",
 			storedDate: &start,
 			status:     event.IncidentResolved,
 			updateDate: start,
+			expected:   errors.ErrIncidentPatchResolvedBeforeStart,
 		},
 		{
 			name:       "resolution after the start date is accepted",

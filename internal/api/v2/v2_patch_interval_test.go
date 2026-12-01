@@ -131,9 +131,10 @@ func TestCheckPatchDataOpenIncidentInterval(t *testing.T) {
 			expectedErr: errors.ErrIncidentPatchResolvedBeforeStart,
 		},
 		{
-			name:       "resolution at the stored start",
-			status:     event.IncidentResolved,
-			updateDate: storedStart,
+			name:        "resolution at the stored start",
+			status:      event.IncidentResolved,
+			updateDate:  storedStart,
+			expectedErr: errors.ErrIncidentPatchResolvedBeforeStart,
 		},
 		{
 			name:       "resolution after the stored start",
@@ -200,7 +201,7 @@ func TestPatchEventInvertedIntervalHandler(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	assert.JSONEq(t, `{"errMsg":"end_date must not be earlier than start_date"}`, w.Body.String())
+	assert.JSONEq(t, `{"errMsg":"end_date must be after start_date"}`, w.Body.String())
 }
 
 func TestPatchEventEqualIntervalHandler(t *testing.T) {
@@ -234,7 +235,7 @@ func TestPatchEventEqualIntervalHandler(t *testing.T) {
 	r.ServeHTTP(w, req)
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
-	assert.JSONEq(t, `{"errMsg":"end_date must not be earlier than start_date"}`, w.Body.String())
+	assert.JSONEq(t, `{"errMsg":"end_date must be after start_date"}`, w.Body.String())
 }
 
 func TestPatchEventResolvedBeforeStartHandler(t *testing.T) {
@@ -266,7 +267,7 @@ func TestPatchEventResolvedBeforeStartHandler(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, w.Code)
 	assert.JSONEq(t,
-		`{"errMsg":"update_date must not be earlier than start_date for a resolved event"}`,
+		`{"errMsg":"update_date must be after start_date for a resolved event"}`,
 		w.Body.String(),
 	)
 }

@@ -1370,7 +1370,7 @@ func checkIncidentPatchInterval(incoming *PatchIncidentData, stored *db.Incident
 	if incoming.Status == event.IncidentResolved {
 		// updateFields stores the resolution time as end_date, so a resolved
 		// event ends at update_date whatever end_date the patch carries.
-		if start != nil && incoming.UpdateDate.Before(*start) {
+		if start != nil && !incoming.UpdateDate.After(*start) {
 			return apiErrors.ErrIncidentPatchResolvedBeforeStart
 		}
 
