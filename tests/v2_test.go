@@ -1563,6 +1563,239 @@ func TestV2GetComponentsAvailabilityWindow(t *testing.T) {
 	})
 }
 
+func TestV2GetComponentsAvailabilityOngoingIncident(t *testing.T) {
+	truncateIncidents(t)
+	r := initTests(t)
+
+	impact := 3
+	system := false
+	now := time.Now().UTC()
+	start := now.Add(-48 * time.Hour)
+
+	incData := v2.IncidentData{
+		Title:      "Ongoing outage",
+		Impact:     &impact,
+		Components: []int{1},
+		StartDate:  start,
+		System:     &system,
+		Type:       event.TypeIncident,
+	}
+
+	created := v2CreateIncident(t, r, &incData)
+	require.NotNil(t, created)
+	require.Len(t, created.Result, 1)
+
+	stored := v2GetIncident(t, r, created.Result[0].IncidentID)
+	assert.Nil(t, stored.EndDate, "the incident must stay open")
+
+	component := getAvailabilityComponent(t, r, 1, "")
+	require.NotEmpty(t, component.Availability)
+
+	currentMonthFound := false
+	for _, month := range component.Availability {
+		if month.Year == now.Year() && month.Month == int(now.Month()) {
+			currentMonthFound = true
+			assert.Less(t, month.Percentage, 100.0,
+				"an ongoing outage must reduce the current month")
+		}
+	}
+
+	// A request made exactly at a month boundary has no overlap with the new
+	// month; the month that contains the incident must still count it.
+	if !currentMonthFound {
+		assert.Less(t, percentageForMonth(t, component, start), 100.0)
+	}
+}
+
+func TestV2GetComponentsAvailabilityIgnoresSoftDeletedIncident(t *testing.T) {
+	truncateIncidents(t)
+	r := initTests(t)
+
+	impact := 3
+	system := false
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+	end := start.Add(48 * time.Hour)
+
+	incData := v2.IncidentData{
+		Title:      "Soft-deleted outage",
+		Impact:     &impact,
+		Components: []int{1},
+		StartDate:  start,
+		System:     &system,
+		Type:       event.TypeIncident,
+	}
+
+	created := v2CreateIncident(t, r, &incData)
+	require.NotNil(t, created)
+	require.Len(t, created.Result, 1)
+
+	incident := v2GetIncident(t, r, created.Result[0].IncidentID)
+	incident.EndDate = &end
+	v2PatchIncident(t, r, incident)
+
+	before := getAvailabilityComponent(t, r, 1, "")
+	assert.Less(t, percentageForMonth(t, before, start), 100.0)
+
+	sqlDB := openRawDB(t)
+	_, err := sqlDB.Exec("UPDATE incident SET deleted_at = now() WHERE id = $1", incident.ID)
+	require.NoError(t, err)
+
+	after := getAvailabilityComponent(t, r, 1, "")
+	assert.InEpsilon(t, 100.0, percentageForMonth(t, after, start), 0.0001,
+		"a soft-deleted incident must not reduce availability")
+}
+
+func TestV2GetComponentsAvailabilityMultiComponentIncident(t *testing.T) {
+	truncateIncidents(t)
+	r := initTests(t)
+
+	impact := 3
+	system := false
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+	end := start.Add(48 * time.Hour)
+
+	incData := v2.IncidentData{
+		Title:      "Outage on two components",
+		Impact:     &impact,
+		Components: []int{1, 3},
+		StartDate:  start,
+		System:     &system,
+		Type:       event.TypeIncident,
+	}
+
+	created := v2CreateIncident(t, r, &incData)
+	require.NotNil(t, created)
+	require.Len(t, created.Result, 2)
+	assert.Equal(t, created.Result[0].IncidentID, created.Result[1].IncidentID,
+		"both components belong to the same incident")
+
+	incident := v2GetIncident(t, r, created.Result[0].IncidentID)
+	incident.EndDate = &end
+	v2PatchIncident(t, r, incident)
+
+	for _, componentID := range []int{1, 3} {
+		component := getAvailabilityComponent(t, r, componentID, "")
+		assert.Less(t, percentageForMonth(t, component, start), 100.0,
+			"component %d must count the shared incident", componentID)
+	}
+
+	unaffected := getAvailabilityComponent(t, r, 2, "")
+	assert.InEpsilon(t, 100.0, percentageForMonth(t, unaffected, start), 0.0001,
+		"an unaffected component must stay at 100%%")
+}
+
+func TestV2GetComponentsAvailabilityWindowResponse(t *testing.T) {
+	truncateIncidents(t)
+	r := initTests(t)
+
+	type availabilityResponse struct {
+		Data   []v2.ComponentAvailability `json:"data"`
+		Window v2.AvailabilityWindow      `json:"window"`
+	}
+
+	get := func(t *testing.T, query string) availabilityResponse {
+		t.Helper()
+
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest(http.MethodGet, v2AvailabilityEndpoint+query, nil)
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+		var response availabilityResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+		require.NotEmpty(t, response.Data)
+
+		return response
+	}
+
+	t.Run("default window is exposed", func(t *testing.T) {
+		before := time.Now().UTC()
+		response := get(t, "")
+
+		assert.True(t, response.Window.Start.Before(response.Window.End))
+		assert.False(t, response.Window.End.After(time.Now().UTC()), "window end must not be in the future")
+		assert.Zero(t, response.Window.End.Nanosecond(), "window end is truncated to seconds")
+		assert.Equal(t, len(response.Data[0].Availability), response.Window.Months)
+
+		wantStart := time.Date(response.Window.End.Year(), response.Window.End.Month(), 1,
+			0, 0, 0, 0, time.UTC).AddDate(0, -11, 0)
+		assert.True(t, wantStart.Equal(response.Window.Start),
+			"unexpected default start: %v", response.Window.Start)
+		assert.False(t, response.Window.Start.After(before))
+	})
+
+	t.Run("future end is capped", func(t *testing.T) {
+		future := time.Now().UTC().AddDate(0, 2, 0)
+		response := get(t, "?end_date="+future.Format(time.RFC3339))
+
+		assert.False(t, response.Window.End.After(time.Now().UTC()))
+		assert.True(t, response.Window.End.Before(future))
+	})
+
+	t.Run("twelve months of duration are accepted", func(t *testing.T) {
+		now := time.Now().UTC()
+		end := time.Date(now.Year(), now.Month(), 1, 12, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+		start := end.AddDate(-1, 0, 0)
+		query := fmt.Sprintf("?start_date=%s&end_date=%s",
+			start.Format(time.RFC3339), end.Format(time.RFC3339))
+
+		response := get(t, query)
+		assert.True(t, start.Equal(response.Window.Start))
+		assert.True(t, end.Equal(response.Window.End))
+		assert.Equal(t, 13, response.Window.Months,
+			"a year-long window touches 13 calendar labels")
+	})
+
+	t.Run("one day over twelve months is rejected", func(t *testing.T) {
+		now := time.Now().UTC()
+		end := time.Date(now.Year(), now.Month(), 1, 12, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+		start := end.AddDate(-1, 0, -1)
+		query := fmt.Sprintf("?start_date=%s&end_date=%s",
+			start.Format(time.RFC3339), end.Format(time.RFC3339))
+
+		w := httptest.NewRecorder()
+		req, _ := http.NewRequest(http.MethodGet, v2AvailabilityEndpoint+query, nil)
+		r.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	})
+}
+
+func TestV2GetComponentsAvailabilityOrder(t *testing.T) {
+	truncateIncidents(t)
+	r := initTests(t)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodGet, v2AvailabilityEndpoint, nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var response struct {
+		Data []v2.ComponentAvailability `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.NotEmpty(t, response.Data)
+
+	for i := 1; i < len(response.Data); i++ {
+		assert.Less(t, response.Data[i-1].ID, response.Data[i].ID,
+			"components must be ordered by id")
+	}
+}
+
+func percentageForMonth(t *testing.T, compAvail v2.ComponentAvailability, month time.Time) float64 {
+	t.Helper()
+
+	for _, item := range compAvail.Availability {
+		if item.Year == month.Year() && item.Month == int(month.Month()) {
+			return item.Percentage
+		}
+	}
+
+	t.Fatalf("month %d-%02d is missing from component %d", month.Year(), month.Month(), compAvail.ID)
+	return 0
+}
+
 func getAvailabilityComponent(t *testing.T, r *gin.Engine, componentID int, query string) v2.ComponentAvailability {
 	t.Helper()
 

@@ -5,77 +5,58 @@ import (
 	"time"
 )
 
-// componentDowntimeQuery aggregates impact-3 downtime per component and
-// calendar month inside [start, end]. The month series is clipped to the window
-// so an incident that crosses a boundary only contributes its in-window part.
-const componentDowntimeQuery = `
-WITH months AS (
-    SELECT generate_series(
-        date_trunc('month', $1::timestamp),
-        date_trunc('month', $2::timestamp),
-        interval '1 month'
-    ) AS month_start
-)
+// componentOutagesQuery returns impact-3 incident intervals clipped to the
+// requested window. Overlaps are resolved in the API layer, so the query only
+// clips boundaries and never aggregates.
+const componentOutagesQuery = `
 SELECT
     icr.component_id,
-    TO_CHAR(m.month_start, 'YYYY-MM') AS month_key,
-    SUM(
-        EXTRACT(EPOCH FROM (
-            LEAST(i.end_date, m.month_start + interval '1 month', $2::timestamp)
-            - GREATEST(i.start_date, m.month_start, $1::timestamp)
-        )) / 3600.0
-    )::double precision AS hours
+    GREATEST(i.start_date, $1::timestamp) AS outage_start,
+    LEAST(COALESCE(i.end_date, $2::timestamp), $2::timestamp) AS outage_end
 FROM incident i
 JOIN incident_component_relation icr ON icr.incident_id = i.id
-CROSS JOIN months m
 WHERE i.impact = 3
-  AND i.end_date IS NOT NULL
+  AND i.deleted_at IS NULL
   AND i.start_date < $2::timestamp
-  AND i.end_date > $1::timestamp
-  AND i.start_date < m.month_start + interval '1 month'
-  AND i.end_date > m.month_start
-GROUP BY icr.component_id, m.month_start
-ORDER BY icr.component_id, m.month_start`
+  AND COALESCE(i.end_date, $2::timestamp) > $1::timestamp
+  AND COALESCE(i.end_date, $2::timestamp) > i.start_date
+ORDER BY icr.component_id, outage_start, outage_end`
 
-// ComponentDowntime is the outage downtime one component accumulated in a
-// calendar month of the requested availability window.
-type ComponentDowntime struct {
+// ComponentOutage is one impact-3 outage interval of a component, clipped to
+// the requested availability window. End is the window end for ongoing
+// incidents.
+type ComponentOutage struct {
 	ComponentID uint
-	Month       time.Time
-	Hours       float64
+	Start       time.Time
+	End         time.Time
 }
 
-// GetComponentDowntime aggregates outage downtime by component and month
-// without loading the incident rows into the application.
-func (db *DB) GetComponentDowntime(
+// GetComponentOutages loads the outage intervals that intersect [start, end].
+func (db *DB) GetComponentOutages(
 	ctx context.Context, start, end time.Time,
-) ([]ComponentDowntime, error) {
-	rows, err := db.sql.QueryContext(ctx, componentDowntimeQuery, start, end)
+) ([]ComponentOutage, error) {
+	rows, err := db.sql.QueryContext(ctx, componentOutagesQuery, start, end)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	downtime := make([]ComponentDowntime, 0)
+	outages := make([]ComponentOutage, 0)
 	for rows.Next() {
 		var (
 			componentID int
-			monthKey    string
-			hours       float64
+			startDate   time.Time
+			endDate     time.Time
 		)
-		if err = rows.Scan(&componentID, &monthKey, &hours); err != nil {
+		if err = rows.Scan(&componentID, &startDate, &endDate); err != nil {
 			return nil, err
 		}
-		month, parseErr := time.Parse("2006-01", monthKey)
-		if parseErr != nil {
-			return nil, parseErr
-		}
-		downtime = append(downtime, ComponentDowntime{
+		outages = append(outages, ComponentOutage{
 			ComponentID: uint(componentID),
-			Month:       month,
-			Hours:       hours,
+			Start:       startDate,
+			End:         endDate,
 		})
 	}
 
-	return downtime, rows.Err()
+	return outages, rows.Err()
 }
