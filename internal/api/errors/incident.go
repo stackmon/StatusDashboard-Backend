@@ -37,6 +37,7 @@ var ErrIncidentPatchMaintenanceStatus = errors.New("wrong status for maintenance
 var ErrIncidentPatchInfoStatus = errors.New("wrong status for info event")
 var ErrIncidentPatchIncidentStatus = errors.New("wrong status for incident")
 var ErrIncidentPatchClosedStatus = errors.New("wrong status for closed incident")
+var ErrIncidentPatchClosedMaintenanceStatus = errors.New("wrong status for closed maintenance")
 var ErrIncidentPatchOpenedStartDate = errors.New("can not change start date for open incident")
 var ErrIncidentPatchOpenedEndDateMissing = errors.New("wrong end date with resolved status")
 var ErrIncidentPatchImpactStatusWrong = errors.New("wrong status for changing impact")

@@ -1276,6 +1276,12 @@ func checkPatchData(incoming *PatchIncidentData, stored *db.Incident) error {
 		return err
 	}
 
+	if stored.Type == event.TypeMaintenance &&
+		(stored.Status == event.MaintenanceCompleted || stored.Status == event.MaintenanceCancelled) &&
+		incoming.Status != event.MaintenanceCompleted && incoming.Status != event.MaintenanceCancelled {
+		return apiErrors.ErrIncidentPatchClosedMaintenanceStatus
+	}
+
 	if stored.Type == event.TypeIncident {
 		return checkPatchDataForIncident(incoming, stored)
 	}
