@@ -1338,6 +1338,14 @@ func checkPatchData(incoming *PatchIncidentData, stored *db.Incident) error {
 		return err
 	}
 
+	if stored.Type == event.TypeIncident {
+		if err := checkIncidentPatchInterval(incoming, stored); err != nil {
+			return err
+		}
+
+		return checkPatchDataForIncident(incoming, stored)
+	}
+
 	if incoming.EndDate != nil && stored.StartDate != nil && incoming.EndDate.Before(*stored.StartDate) {
 		return apiErrors.ErrIncidentPatchEndDateBeforeStart
 	}
@@ -1348,15 +1356,35 @@ func checkPatchData(incoming *PatchIncidentData, stored *db.Incident) error {
 		return apiErrors.ErrIncidentPatchClosedMaintenanceStatus
 	}
 
-	if stored.Type == event.TypeIncident {
-		// updateFields stores the resolution time as end_date, so an update_date
-		// before start_date would invert the window the availability uses.
-		if incoming.Status == event.IncidentResolved && stored.StartDate != nil &&
-			incoming.UpdateDate.Before(*stored.StartDate) {
+	return nil
+}
+
+// checkIncidentPatchInterval validates the window a patch leaves behind instead
+// of the incoming fields alone: a closed incident can move both dates at once,
+// so an end date after the stored start can still land before the new start.
+func checkIncidentPatchInterval(incoming *PatchIncidentData, stored *db.Incident) error {
+	start := stored.StartDate
+	if incoming.StartDate != nil {
+		start = incoming.StartDate
+	}
+
+	if incoming.Status == event.IncidentResolved {
+		// updateFields stores the resolution time as end_date, so a resolved
+		// event ends at update_date whatever end_date the patch carries.
+		if start != nil && !incoming.UpdateDate.After(*start) {
 			return apiErrors.ErrIncidentPatchResolvedBeforeStart
 		}
 
-		return checkPatchDataForIncident(incoming, stored)
+		return nil
+	}
+
+	end := stored.EndDate
+	if incoming.EndDate != nil {
+		end = incoming.EndDate
+	}
+
+	if start != nil && end != nil && !end.After(*start) {
+		return apiErrors.ErrIncidentPatchEndDateNotAfterStart
 	}
 
 	return nil
