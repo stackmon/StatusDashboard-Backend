@@ -917,18 +917,15 @@ func (db *DB) ExtractComponentsToNewIncident(
 }
 
 func (db *DB) IncreaseIncidentImpact(ctx context.Context, inc *Incident, impact int) (*Incident, error) {
+	if inc.Version == nil {
+		return nil, errors.New("version is required for incident modification")
+	}
+
+	expectedVersion := *inc.Version
+	newVersion := expectedVersion + 1
+
 	timeNow := time.Now().UTC()
-	text := fmt.Sprintf("impact changed from %d to %d", *inc.Impact, impact)
-	inc.Statuses = append(inc.Statuses, IncidentStatus{
-		IncidentID: inc.ID,
-		Status:     event.OutDatedSystem,
-		Text:       text,
-		Timestamp:  timeNow,
-		CreatedAt:  &timeNow,
-		ModifiedAt: &timeNow,
-	})
-	inc.Impact = &impact
-	inc.ModifiedAt = &timeNow
+	text := recordImpactIncrease(inc, impact, timeNow)
 
 	// Only non-zero fields are written for the incident row, mirroring the
 	// previous struct-based update. incident_status has no Ent edge, so the
@@ -938,7 +935,8 @@ func (db *DB) IncreaseIncidentImpact(ctx context.Context, inc *Incident, impact 
 		return nil, err
 	}
 
-	update := tx.Incident.UpdateOneID(int(inc.ID))
+	update := tx.Incident.Update().
+		Where(incident.IDEQ(int(inc.ID)), incident.VersionEQ(expectedVersion))
 	if inc.Text != nil && *inc.Text != "" {
 		update.SetText(*inc.Text)
 	}
@@ -971,13 +969,16 @@ func (db *DB) IncreaseIncidentImpact(ctx context.Context, inc *Incident, impact 
 	if inc.ContactEmail != nil {
 		update.SetContactEmail(*inc.ContactEmail)
 	}
-	if inc.Version != nil {
-		update.SetVersion(*inc.Version)
-	}
+	update.SetVersion(newVersion)
 
-	if err = update.Exec(ctx); err != nil {
+	affected, err := update.Save(ctx)
+	if err != nil {
 		_ = tx.Rollback()
 		return nil, err
+	}
+	if affected == 0 {
+		_ = tx.Rollback()
+		return nil, ErrVersionConflict
 	}
 
 	_, err = tx.IncidentStatus.Create().
@@ -997,7 +998,26 @@ func (db *DB) IncreaseIncidentImpact(ctx context.Context, inc *Incident, impact 
 		return nil, err
 	}
 
+	inc.Version = &newVersion
 	return inc, nil
+}
+
+// recordImpactIncrease appends the status for the impact change to the
+// in-memory incident and returns its text.
+func recordImpactIncrease(inc *Incident, impact int, timeNow time.Time) string {
+	text := fmt.Sprintf("impact changed from %d to %d", *inc.Impact, impact)
+	inc.Statuses = append(inc.Statuses, IncidentStatus{
+		IncidentID: inc.ID,
+		Status:     event.OutDatedSystem,
+		Text:       text,
+		Timestamp:  timeNow,
+		CreatedAt:  &timeNow,
+		ModifiedAt: &timeNow,
+	})
+	inc.Impact = &impact
+	inc.ModifiedAt = &timeNow
+
+	return text
 }
 
 func (db *DB) GetUniqueAttributeValues(ctx context.Context, attrName string) ([]string, error) {

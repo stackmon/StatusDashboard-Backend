@@ -400,6 +400,11 @@ func PostIncidentHandler(dbInst *db.DB, logger *zap.Logger, pub ...*notification
 				apiErrors.RaiseBadRequestErr(c, err)
 				return
 			}
+			if errors.Is(err, db.ErrVersionConflict) {
+				logger.Warn("incident creation failed: version conflict", zap.Error(err))
+				apiErrors.RaiseConflictErr(c, apiErrors.ErrVersionConflict)
+				return
+			}
 			logger.Error("incident creation failed: internal error", zap.Error(err))
 			apiErrors.RaiseInternalErr(c, err)
 			return
