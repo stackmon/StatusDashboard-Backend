@@ -80,7 +80,7 @@ func (db *DB) incidentsByIDs(ctx context.Context, ids []int) ([]*Incident, error
 		}
 	}
 
-	grouped, err := db.statusesByIncident(ctx, ids)
+	grouped, err := statusesByIncident(ctx, db.e, ids)
 	if err != nil {
 		return nil, err
 	}

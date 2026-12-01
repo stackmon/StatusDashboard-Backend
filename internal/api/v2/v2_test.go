@@ -247,6 +247,69 @@ func TestCheckPatchDataDescriptionLength(t *testing.T) {
 	}
 }
 
+func TestCheckPatchDataClosedMaintenanceStatus(t *testing.T) {
+	impact := 0
+	endDate := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name        string
+		stored      event.Status
+		incoming    event.Status
+		expectedErr error
+	}{
+		{
+			name:     "planned maintenance can start",
+			stored:   event.MaintenancePlanned,
+			incoming: event.MaintenanceInProgress,
+		},
+		{
+			name:     "in-progress maintenance can complete",
+			stored:   event.MaintenanceInProgress,
+			incoming: event.MaintenanceCompleted,
+		},
+		{
+			name:        "completed maintenance cannot go back to planned",
+			stored:      event.MaintenanceCompleted,
+			incoming:    event.MaintenancePlanned,
+			expectedErr: errors.ErrIncidentPatchClosedMaintenanceStatus,
+		},
+		{
+			name:        "cancelled maintenance cannot start",
+			stored:      event.MaintenanceCancelled,
+			incoming:    event.MaintenanceInProgress,
+			expectedErr: errors.ErrIncidentPatchClosedMaintenanceStatus,
+		},
+		{
+			name:     "completed maintenance can be cancelled",
+			stored:   event.MaintenanceCompleted,
+			incoming: event.MaintenanceCancelled,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &db.Incident{
+				Type:    event.TypeMaintenance,
+				Impact:  &impact,
+				EndDate: &endDate,
+				Status:  tc.stored,
+			}
+			incoming := &PatchIncidentData{
+				Status:     tc.incoming,
+				UpdateDate: endDate.Add(time.Hour),
+			}
+
+			err := checkPatchData(incoming, stored)
+
+			if tc.expectedErr != nil {
+				require.ErrorIs(t, err, tc.expectedErr)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
 // TestCheckPatchDataTypeChangeForbidden verifies that PATCH rejects any attempt
 // to change the event type.
 func TestCheckPatchDataTypeChangeForbidden(t *testing.T) {

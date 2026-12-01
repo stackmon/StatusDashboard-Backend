@@ -33,7 +33,7 @@ func (db *DB) getEventsByType(
 		incidents = append(incidents, incidentFromEnt(row))
 	}
 
-	grouped, err := loadIncidentStatuses(ctx, tx.client, incidentIDs(rows))
+	grouped, err := statusesByIncident(ctx, tx.client, incidentIDs(rows))
 	if err != nil {
 		return nil, err
 	}
