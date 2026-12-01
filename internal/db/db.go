@@ -189,6 +189,12 @@ func noPublicStatus() predicate.Incident {
 func (db *DB) GetEventsWithCount(
 	ctx context.Context, isAuth bool, params ...*IncidentsParams,
 ) ([]*Incident, int64, error) {
+	return db.getEventsWithCount(ctx, db.e, isAuth, params...)
+}
+
+func (db *DB) getEventsWithCount(
+	ctx context.Context, c *ent.Client, isAuth bool, params ...*IncidentsParams,
+) ([]*Incident, int64, error) {
 	var param IncidentsParams
 	if len(params) > 0 && params[0] != nil {
 		param = *params[0]
@@ -200,13 +206,13 @@ func (db *DB) GetEventsWithCount(
 	}
 
 	// Get total count before applying limit and offset.
-	count, err := db.e.Incident.Query().Where(preds...).Count(ctx)
+	count, err := c.Incident.Query().Where(preds...).Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 	total := int64(count)
 
-	query := db.e.Incident.Query().
+	query := c.Incident.Query().
 		Where(preds...).
 		WithComponents(func(q *ent.ComponentQuery) {
 			q.Select(component.FieldID, component.FieldName)
@@ -239,7 +245,7 @@ func (db *DB) GetEventsWithCount(
 		events = append(events, incidentFromEnt(row))
 	}
 
-	grouped, err := db.statusesByIncident(ctx, incidentIDs(rows))
+	grouped, err := statusesByIncident(ctx, c, incidentIDs(rows))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -260,6 +266,16 @@ func (db *DB) GetEventsInternal(ctx context.Context, params ...*IncidentsParams)
 	return db.GetEvents(ctx, AuthorizedAccess, params...)
 }
 
+// GetEventsInternalTx retrieves all events through tx. A transaction that holds
+// an advisory lock needs this variant to observe rows committed by the previous
+// lock holder instead of a stale snapshot from another connection.
+func (db *DB) GetEventsInternalTx(
+	ctx context.Context, tx *Tx, params ...*IncidentsParams,
+) ([]*Incident, error) {
+	events, _, err := db.getEventsWithCount(ctx, db.clientFor(tx), AuthorizedAccess, params...)
+	return events, err
+}
+
 func (db *DB) GetIncident(ctx context.Context, id int) (*Incident, error) {
 	e, err := db.e.Incident.Query().
 		Where(incident.IDEQ(id)).
@@ -276,7 +292,7 @@ func (db *DB) GetIncident(ctx context.Context, id int) (*Incident, error) {
 	}
 
 	inc := incidentFromEnt(e)
-	grouped, err := db.statusesByIncident(ctx, []int{e.ID})
+	grouped, err := statusesByIncident(ctx, db.e, []int{e.ID})
 	if err != nil {
 		return nil, err
 	}
@@ -479,6 +495,22 @@ func applyIncidentPatch(update *ent.IncidentUpdate, inc *Incident) {
 
 // AddComponentToIncident adds a component and a status update to an incident using optimistic locking.
 func (db *DB) AddComponentToIncident(ctx context.Context, inc *Incident, comp *Component, status IncidentStatus) error {
+	return db.execWithTx(ctx, nil, func(client *ent.Client, _ entsql.ExecQuerier) error {
+		return addComponentToIncident(ctx, client, inc, comp, status)
+	})
+}
+
+// AddComponentToIncidentTx adds a component and a status update inside the
+// caller's transaction, for callers that already hold a lock on the incident.
+func (db *DB) AddComponentToIncidentTx(
+	ctx context.Context, tx *Tx, inc *Incident, comp *Component, status IncidentStatus,
+) error {
+	return addComponentToIncident(ctx, db.clientFor(tx), inc, comp, status)
+}
+
+func addComponentToIncident(
+	ctx context.Context, client *ent.Client, inc *Incident, comp *Component, status IncidentStatus,
+) error {
 	if inc.Version == nil {
 		return errors.New("version is required for incident modification")
 	}
@@ -486,31 +518,25 @@ func (db *DB) AddComponentToIncident(ctx context.Context, inc *Incident, comp *C
 	expectedVersion := *inc.Version
 	newVersion := expectedVersion + 1
 
-	err := db.execWithTx(ctx, nil, func(client *ent.Client, _ entsql.ExecQuerier) error {
-		affected, err := client.Incident.Update().
-			Where(incident.IDEQ(int(inc.ID)), incident.VersionEQ(expectedVersion)).
-			SetVersion(newVersion).
-			Save(ctx)
-		if err != nil {
-			return err
-		}
-		if affected == 0 {
-			return ErrVersionConflict
-		}
-
-		if comp.ID != 0 {
-			if _, err = client.Incident.UpdateOneID(int(inc.ID)).AddComponentIDs(int(comp.ID)).Save(ctx); err != nil {
-				return err
-			}
-			inc.Components = append(inc.Components, *comp)
-		}
-
-		if _, err = insertIncidentStatus(ctx, client, &status, inc.ID); err != nil {
-			return err
-		}
-		return nil
-	})
+	affected, err := client.Incident.Update().
+		Where(incident.IDEQ(int(inc.ID)), incident.VersionEQ(expectedVersion)).
+		SetVersion(newVersion).
+		Save(ctx)
 	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrVersionConflict
+	}
+
+	if comp.ID != 0 {
+		if _, err = client.Incident.UpdateOneID(int(inc.ID)).AddComponentIDs(int(comp.ID)).Save(ctx); err != nil {
+			return err
+		}
+		inc.Components = append(inc.Components, *comp)
+	}
+
+	if _, err = insertIncidentStatus(ctx, client, &status, inc.ID); err != nil {
 		return err
 	}
 
@@ -596,7 +622,7 @@ func (db *DB) GetEventsByComponentID(
 		incidents = append(incidents, incidentFromEnt(row))
 	}
 
-	grouped, err := db.statusesByIncident(ctx, incidentIDs(rows))
+	grouped, err := statusesByIncident(ctx, db.e, incidentIDs(rows))
 	if err != nil {
 		return nil, err
 	}
