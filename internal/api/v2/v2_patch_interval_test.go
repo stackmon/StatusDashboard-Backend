@@ -35,23 +35,23 @@ func TestCheckPatchDataClosedIncidentInterval(t *testing.T) {
 			name:        "both dates edited into an inverted interval",
 			startDate:   patchTimePtr(storedEnd.Add(-time.Hour)),
 			endDate:     patchTimePtr(storedStart.Add(time.Hour)),
-			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+			expectedErr: errors.ErrIncidentPatchEndDateNotAfterStart,
 		},
 		{
 			name:        "start edited after the stored end",
 			startDate:   patchTimePtr(storedEnd.Add(time.Hour)),
-			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+			expectedErr: errors.ErrIncidentPatchEndDateNotAfterStart,
 		},
 		{
 			name:        "end edited before the stored start",
 			endDate:     patchTimePtr(storedStart.Add(-time.Minute)),
-			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+			expectedErr: errors.ErrIncidentPatchEndDateNotAfterStart,
 		},
 		{
 			name:        "equal dates",
 			startDate:   patchTimePtr(storedStart.Add(time.Hour)),
 			endDate:     patchTimePtr(storedStart.Add(time.Hour)),
-			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+			expectedErr: errors.ErrIncidentPatchEndDateNotAfterStart,
 		},
 		{
 			name:      "both dates corrected to an earlier window",
@@ -115,7 +115,7 @@ func TestCheckPatchDataOpenIncidentInterval(t *testing.T) {
 			status:      event.IncidentAnalysing,
 			endDate:     patchTimePtr(storedStart.Add(-time.Hour)),
 			updateDate:  storedStart.Add(time.Minute),
-			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+			expectedErr: errors.ErrIncidentPatchEndDateNotAfterStart,
 		},
 		{
 			name:        "resolution before the effective start",

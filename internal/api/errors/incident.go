@@ -44,6 +44,9 @@ var ErrIncidentPatchResolvedBeforeStart = errors.New(
 	"update_date must be after start_date for a resolved event",
 )
 var ErrIncidentPatchEndDateBeforeStart = errors.New(
+	"end_date must not be earlier than start_date",
+)
+var ErrIncidentPatchEndDateNotAfterStart = errors.New(
 	"end_date must be after start_date",
 )
 var ErrIncidentPatchImpactStatusWrong = errors.New("wrong status for changing impact")

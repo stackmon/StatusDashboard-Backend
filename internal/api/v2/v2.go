@@ -1383,7 +1383,7 @@ func checkIncidentPatchInterval(incoming *PatchIncidentData, stored *db.Incident
 	}
 
 	if start != nil && end != nil && !end.After(*start) {
-		return apiErrors.ErrIncidentPatchEndDateBeforeStart
+		return apiErrors.ErrIncidentPatchEndDateNotAfterStart
 	}
 
 	return nil
