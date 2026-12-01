@@ -230,6 +230,44 @@ of `GET /v2/components` appears in `data` as
 of the window, with 100 % for months that have no outage, ordered newest first. Components are
 ordered by `id`.
 
+## Availability summary — `GET /v2/availability/summary`
+
+The summary is the platform-level counterpart of `GET /v2/availability`. It is public, takes no
+query parameters and does not change the per-component report.
+
+The window is always the six calendar months ending with the current one: it starts on the
+first day of the month five months back and ends at the request time, so the current month is
+partial. Exactly six month labels are always returned, newest first. When the request arrives
+at the first instant of a month, that month has no time inside the window and is reported as
+`100` because its denominator is zero, but it is still present as the sixth label.
+
+Only incidents with an impact of exactly `3` (outage) contribute; maintenance, info and impacts
+`0`-`2` are excluded. An incident that is still open runs up to the end of the window, and
+soft-deleted incidents are ignored. Overlapping outages on the same component are merged before
+downtime is summed, so downtime never exceeds the denominator. An incident linked to several
+components counts once for each affected component.
+
+Component lifecycles follow the calendar month, not the day: a component that exists during a
+month contributes to that whole month, even if it was created mid-month; a component deleted
+during a month is excluded from that entire month. Rows without `created_at` or `deleted_at`
+are treated as legacy and stay active. A deletion exactly at the start of the next month means
+the component survived the whole month and is still active for it.
+
+For each month the denominator is `active component count * overlap of the month with the
+window`, and the downtime is the sum, over the active components, of their merged outage
+overlap with the window inside that month. The monthly `percentage` is
+`100 - downtime / denominator * 100`, clamped to `[0, 100]`. The overall `percentage` uses the
+raw duration sums over all six months, so it is not an average of the rounded monthly values.
+Both are rounded to five decimals, and a zero denominator reports `100`.
+
+The response is `{window, percentage, components_total, components_affected, monthly}` with no
+`data` wrapper. `window` is `{start, end, months}` (`start` and `end` are RFC3339, `months` is
+always `6`). `components_total` counts distinct components active in at least one month;
+`components_affected` counts distinct active components with any downtime in a month where they
+are active. `monthly` holds exactly six `{year, month, percentage}` entries, newest first. With
+no components the response is `percentage: 100`, both counters `0`, and six monthly entries at
+`100`.
+
 ## RSS — `GET /rss/`
 
 Options are `mt` (region: `EU-DE`, `EU-NL`, `EU-CH2`, `Global`) and `srv` (component name, requires

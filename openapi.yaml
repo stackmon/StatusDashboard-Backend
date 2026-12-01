@@ -151,6 +151,36 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BadRequestGeneralError"
+  /v2/availability/summary:
+    get:
+      summary: Get platform availability summary.
+      description: |
+        Platform-level availability over the trailing six calendar months, including the
+        current partial month. The public endpoint has no query parameters and never changes
+        the per-component `GET /v2/availability` response.
+
+        Only incidents with an impact of exactly `3` (outage) contribute. An incident that is
+        still open runs up to the end of the window, and soft-deleted incidents are ignored.
+        Overlapping outages on the same component are merged first, and an incident linked to
+        several components counts for each of them.
+
+        A component that exists during a month contributes to that whole month, even when it
+        was created during that month. A component deleted during a month is excluded from
+        that month entirely. The denominator of a month is the number of active components
+        multiplied by the overlap of the month with the window; the current month is partial.
+
+        The overall `percentage` is computed from the raw duration sums, not by averaging the
+        rounded monthly percentages, and is rounded to five decimals. With no components both
+        counters are zero and every percentage is `100`.
+      tags:
+        - availability
+      responses:
+        "200":
+          description: Successful operation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AvailabilitySummary"
   /v2/incidents:
     get:
       deprecated: true
@@ -569,6 +599,56 @@ components:
         months:
           type: integer
           example: 12
+    AvailabilitySummary:
+      type: object
+      required:
+        - window
+        - percentage
+        - components_total
+        - components_affected
+        - monthly
+      properties:
+        window:
+          description: Effective window; `months` is always 6 for this endpoint.
+          $ref: "#/components/schemas/AvailabilityWindow"
+        percentage:
+          type: number
+          format: double
+          description: Overall availability from the raw duration sums, rounded to five decimals.
+          example: 99.12345
+        components_total:
+          type: integer
+          description: Distinct components active in at least one reported month.
+          example: 3
+        components_affected:
+          type: integer
+          description: Distinct active components with any downtime in a month where they are active.
+          example: 1
+        monthly:
+          type: array
+          description: Exactly six calendar months, newest first.
+          items:
+            $ref: "#/components/schemas/AvailabilitySummaryMonth"
+    AvailabilitySummaryMonth:
+      type: object
+      required:
+        - year
+        - month
+        - percentage
+      properties:
+        year:
+          type: integer
+          example: 2026
+        month:
+          type: integer
+          minimum: 1
+          maximum: 12
+          example: 11
+        percentage:
+          type: number
+          format: double
+          description: Availability for the month; 100 when the month has a zero denominator.
+          example: 99.5
     ComponentAvailability:
       type: object
       required:

@@ -112,6 +112,7 @@ func (a *API) initV2Routes() {
 			v2.PatchEventUpdateTextHandler(a.db, a.log))
 		// Availability section.
 		v2API.GET("availability", v2.GetComponentsAvailabilityHandler(a.db, a.log))
+		v2API.GET("availability/summary", v2.GetAvailabilitySummaryHandler(a.db, a.log))
 
 		// Notifications operations (admin only): queue stats, failed rows, re-drive.
 		v2API.GET("notifications/stats",
