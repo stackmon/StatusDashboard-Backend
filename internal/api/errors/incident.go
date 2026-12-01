@@ -42,6 +42,9 @@ var ErrIncidentPatchOpenedEndDateMissing = errors.New("wrong end date with resol
 var ErrIncidentPatchResolvedBeforeStart = errors.New(
 	"update_date must not be earlier than start_date for a resolved event",
 )
+var ErrIncidentPatchEndDateBeforeStart = errors.New(
+	"end_date must not be earlier than start_date",
+)
 var ErrIncidentPatchImpactStatusWrong = errors.New("wrong status for changing impact")
 var ErrIncidentPatchTypeForbidden = errors.New("can not change event type")
 

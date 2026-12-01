@@ -306,6 +306,83 @@ func TestCheckPatchDataResolvedAgainstStartDate(t *testing.T) {
 	}
 }
 
+func TestCheckPatchDataEndDateAgainstStartDate(t *testing.T) {
+	start := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	early := start.Add(-time.Minute)
+	later := start.Add(time.Hour)
+	impact := 0
+
+	tests := []struct {
+		name        string
+		storedType  string
+		stored      event.Status
+		incoming    event.Status
+		endDate     *time.Time
+		expectedErr error
+	}{
+		{
+			name:        "maintenance end_date before start_date is rejected",
+			storedType:  event.TypeMaintenance,
+			stored:      event.MaintenancePlanned,
+			incoming:    event.MaintenancePlanned,
+			endDate:     &early,
+			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+		},
+		{
+			name:        "info end_date before start_date is rejected",
+			storedType:  event.TypeInformation,
+			stored:      event.InfoPlanned,
+			incoming:    event.InfoActive,
+			endDate:     &early,
+			expectedErr: errors.ErrIncidentPatchEndDateBeforeStart,
+		},
+		{
+			name:       "maintenance end_date after start_date is accepted",
+			storedType: event.TypeMaintenance,
+			stored:     event.MaintenancePlanned,
+			incoming:   event.MaintenancePlanned,
+			endDate:    &later,
+		},
+		{
+			name:       "info end_date at start_date is accepted",
+			storedType: event.TypeInformation,
+			stored:     event.InfoPlanned,
+			incoming:   event.InfoActive,
+			endDate:    &start,
+		},
+		{
+			name:       "omitted end_date is accepted",
+			storedType: event.TypeMaintenance,
+			stored:     event.MaintenancePlanned,
+			incoming:   event.MaintenancePlanned,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &db.Incident{
+				Type:      tc.storedType,
+				Impact:    &impact,
+				Status:    tc.stored,
+				StartDate: &start,
+			}
+			incoming := &PatchIncidentData{
+				Status:     tc.incoming,
+				UpdateDate: later,
+				EndDate:    tc.endDate,
+			}
+
+			err := checkPatchData(incoming, stored)
+
+			if tc.expectedErr != nil {
+				require.ErrorIs(t, err, tc.expectedErr)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
 // TestCheckPatchDataTypeChangeForbidden verifies that PATCH rejects any attempt
 // to change the event type.
 func TestCheckPatchDataTypeChangeForbidden(t *testing.T) {
