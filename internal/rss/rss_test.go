@@ -11,11 +11,16 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/stackmon/otc-status-dashboard/internal/baseurl"
+	"github.com/stackmon/otc-status-dashboard/internal/conf"
 	"github.com/stackmon/otc-status-dashboard/internal/db"
 	"github.com/stackmon/otc-status-dashboard/internal/event"
 )
+
+// unreachableDSN builds a DB that fails on the first query.
+const unreachableDSN = "postgres://postgres:postgres@127.0.0.1:1/postgres?sslmode=disable"
 
 func testTime() time.Time {
 	return time.Date(2026, 11, 5, 10, 30, 0, 0, time.UTC)
@@ -179,6 +184,46 @@ func TestHandleRSSComponentWithoutRegion(t *testing.T) {
 
 	require.Equal(t, http.StatusNotFound, w.Code)
 	assert.Contains(t, w.Body.String(), "errMsg")
+}
+
+// Rejected filter values must not reach the request log.
+func TestHandleRSSDoesNotLogRejectedFilters(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/rss/", HandleRSS(nil, zap.New(core), ""))
+
+	for _, target := range []string{
+		"/rss/?mt=Unknown&srv=ECS",
+		"/rss/?mt=Global&srv=%00",
+		"/rss/?mt=Global&srv=%FF%FE",
+		"/rss/?srv=ECS",
+	} {
+		w := doGet(t, r, target)
+		require.NotEqual(t, http.StatusOK, w.Code, target)
+	}
+
+	assert.Zero(t, logs.FilterMessage("rss feed requested").Len())
+}
+
+// Valid requests keep the message and fields dashboards rely on.
+func TestHandleRSSLogsValidatedFilters(t *testing.T) {
+	core, logs := observer.New(zap.InfoLevel)
+	d, err := db.New(&conf.Config{DB: unreachableDSN})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = d.Close() })
+
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/rss/", HandleRSS(d, zap.New(core), ""))
+
+	w := doGet(t, r, "/rss/?mt=Global&srv=ECS")
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+
+	entries := logs.FilterMessage("rss feed requested").All()
+	require.Len(t, entries, 1)
+	assert.Equal(t, "Global", entries[0].ContextMap()["region"])
+	assert.Equal(t, "ECS", entries[0].ContextMap()["component"])
 }
 
 // createFeedItems must route by type without touching Components[0].
