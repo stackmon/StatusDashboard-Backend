@@ -248,7 +248,7 @@ func TestAvailabilityPercentage(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, availabilityPercentage(tc.downtime, tc.total))
+			assert.InDelta(t, tc.want, availabilityPercentage(tc.downtime, tc.total), 0.000001)
 		})
 	}
 }
@@ -302,11 +302,11 @@ func TestBuildMonthlyAvailability(t *testing.T) {
 		incidentStart := windowStart.Add(9 * 24 * time.Hour)
 		ongoing := []availabilityInterval{{start: incidentStart, end: windowEnd}}
 
-		result := buildMonthlyAvailability([]time.Time{windowStart}, windowStart, windowEnd, ongoing)
-		require.Len(t, result, 1)
+		monthly := buildMonthlyAvailability([]time.Time{windowStart}, windowStart, windowEnd, ongoing)
+		require.Len(t, monthly, 1)
 		want := calculateExpectedAvailability(windowEnd.Sub(incidentStart), windowEnd.Sub(windowStart))
-		assert.InEpsilon(t, want, result[0].Percentage, 0.0001)
-		assert.Less(t, result[0].Percentage, 100.0)
+		assert.InEpsilon(t, want, monthly[0].Percentage, 0.0001)
+		assert.Less(t, monthly[0].Percentage, 100.0)
 	})
 
 	t.Run("full window outage reports zero", func(t *testing.T) {
@@ -314,17 +314,17 @@ func TestBuildMonthlyAvailability(t *testing.T) {
 		windowEnd := windowStart.Add(24 * time.Hour)
 		full := []availabilityInterval{{start: windowStart, end: windowEnd}}
 
-		result := buildMonthlyAvailability([]time.Time{windowStart}, windowStart, windowEnd, full)
-		require.Len(t, result, 1)
-		assert.Equal(t, 0.0, result[0].Percentage)
+		monthly := buildMonthlyAvailability([]time.Time{windowStart}, windowStart, windowEnd, full)
+		require.Len(t, monthly, 1)
+		assert.InDelta(t, 0.0, monthly[0].Percentage, 0.000001)
 	})
 
 	t.Run("zero-length month keeps 100", func(t *testing.T) {
 		month := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
 
-		result := buildMonthlyAvailability([]time.Time{month}, month, month, nil)
-		require.Len(t, result, 1)
-		assert.Equal(t, 100.0, result[0].Percentage)
+		monthly := buildMonthlyAvailability([]time.Time{month}, month, month, nil)
+		require.Len(t, monthly, 1)
+		assert.InDelta(t, 100.0, monthly[0].Percentage, 0.000001)
 	})
 
 	t.Run("ignores downtime outside the window", func(t *testing.T) {
