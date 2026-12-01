@@ -1826,6 +1826,11 @@ func bindAndValidatePatchEventUpdate(c *gin.Context) (int, int, string, error) {
 	if err := c.ShouldBindJSON(&patchData); err != nil {
 		return 0, 0, "", err
 	}
+
+	if utf8.RuneCountInString(patchData.Text) > maxDescriptionLength {
+		return 0, 0, "", apiErrors.ErrUpdateTextTooLong
+	}
+
 	return updData.IncidentID, *updData.UpdateID, patchData.Text, nil
 }
 

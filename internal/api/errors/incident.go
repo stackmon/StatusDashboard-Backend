@@ -45,6 +45,7 @@ var ErrIncidentPatchTypeForbidden = errors.New("can not change event type")
 var ErrMaintenanceEndDateEmpty = errors.New("maintenance end_date is empty")
 
 var ErrUpdateTextEmpty = errors.New("text field is required")
+var ErrUpdateTextTooLong = errors.New("event update text should be 1500 characters or fewer")
 var ErrUpdateDSNotExist = errors.New("update does not exist")
 
 // Errors for maintenance validation

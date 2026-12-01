@@ -52,7 +52,6 @@ func HandleRSS(dbInst *db.DB, logger *zap.Logger, publicBaseURL string) gin.Hand
 	return func(c *gin.Context) {
 		region := c.Query("mt")
 		componentName := c.Query("srv")
-		logger.Info("rss feed requested", zap.String("region", region), zap.String("component", componentName))
 
 		if componentName != "" && region == "" {
 			apiErrors.RaiseStatusNotFoundErr(c, errRSSWrongParams)
@@ -70,6 +69,8 @@ func HandleRSS(dbInst *db.DB, logger *zap.Logger, publicBaseURL string) gin.Hand
 			apiErrors.RaiseBadRequestErr(c, errRSSWrongParams)
 			return
 		}
+
+		logger.Info("rss feed requested", zap.String("region", region), zap.String("component", componentName))
 
 		base := baseurl.Resolve(c.Request, publicBaseURL)
 		params := feedParams{
