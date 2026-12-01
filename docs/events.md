@@ -222,7 +222,9 @@ time. The denominator of a month is the part of that month inside the window: th
 custom boundaries are partial, while complete months use the full month.
 
 The response is `{window: {start, end, months}, data: [...]}`. `window` is the effective reporting
-window (`start` and `end` are RFC3339, `months` is the number of reported months). Every component
+window (`start` and `end` are RFC3339, `months` is the number of reported months). Because the limit
+is measured by duration, a window that starts and ends on the same day of different months can
+include 13 calendar month labels. Every component
 of `GET /v2/components` appears in `data` as
 `{id, name, region, availability: [{year, month, percentage}]}`. Every component lists every month
 of the window, with 100 % for months that have no outage, ordered newest first. Components are

@@ -968,7 +968,7 @@ components:
     AvailabilityStartDate:
       name: start_date
       in: query
-      description: Start of the availability window (RFC3339 format). Defaults to the first day of the month 11 months before the end date. The window may span at most 12 months of duration.
+      description: Start of the availability window (RFC3339 format). Defaults to the first day of the month 11 months before the end date. The window may span at most 12 months of duration, so up to 13 calendar month labels.
       required: false
       schema:
         type: string
@@ -977,7 +977,7 @@ components:
     AvailabilityEndDate:
       name: end_date
       in: query
-      description: End of the availability window (RFC3339 format). Defaults to now and is capped at now. The window may span at most 12 months of duration.
+      description: End of the availability window (RFC3339 format). Defaults to now and is capped at now. The window may span at most 12 months of duration, so up to 13 calendar month labels.
       required: false
       schema:
         type: string
