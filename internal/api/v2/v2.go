@@ -619,15 +619,23 @@ func addComponentToSystemIncident(
 		IsSystem: &system,
 		IsActive: &active,
 	}
-	sysIncidents, errEvents := dbInst.GetEventsInternal(ctx, params)
-	if errEvents != nil {
-		return nil, errEvents
-	}
 
-	log.Info("found all system incidents", zap.Int("systemIncidentsCount", len(sysIncidents)))
-	// check if we have any system incident with the target impact
-	for _, sysInc := range sysIncidents {
-		if sysInc.Impact != nil && *sysInc.Impact == *incData.Impact {
+	var result *db.Incident
+	err := dbInst.WithSystemIncidentLock(ctx, *incData.Impact, func(tx *db.Tx) error {
+		// Re-query after taking the lock: a competing caller may have created
+		// the system incident for this impact and committed it already.
+		sysIncidents, errEvents := dbInst.GetEventsInternalTx(ctx, tx, params)
+		if errEvents != nil {
+			return errEvents
+		}
+
+		log.Info("found all system incidents", zap.Int("systemIncidentsCount", len(sysIncidents)))
+		// check if we have any system incident with the target impact
+		for _, sysInc := range sysIncidents {
+			if sysInc.Impact == nil || *sysInc.Impact != *incData.Impact {
+				continue
+			}
+
 			log.Info(
 				"found existing system incident with target impact, link component to it",
 				zap.Uint("componentID", comp.ID), zap.Uint("incidentID", sysInc.ID),
@@ -639,36 +647,40 @@ func addComponentToSystemIncident(
 				Text:       fmt.Sprintf("%s added to the incident by system.", comp.PrintAttrs()),
 				Timestamp:  time.Now().UTC(),
 			}
-			err := dbInst.AddComponentToIncident(ctx, sysInc, comp, status)
-			if err != nil {
-				return nil, err
+			if err := dbInst.AddComponentToIncidentTx(ctx, tx, sysInc, comp, status); err != nil {
+				return err
 			}
-			return sysInc, nil
+			result = sysInc
+			return nil
 		}
-	}
 
-	log.Info(
-		"no system incident found with the target impact",
-		zap.Uint("componentID", comp.ID), zap.Int("impact", *incData.Impact),
-	)
-	log.Info("creating general system incident with target impact", zap.Int("impact", *incData.Impact))
+		log.Info(
+			"no system incident found with the target impact",
+			zap.Uint("componentID", comp.ID), zap.Int("impact", *incData.Impact),
+		)
+		log.Info("creating general system incident with target impact", zap.Int("impact", *incData.Impact))
 
-	incIn := db.Incident{
-		Text:        &incData.Title,
-		Description: &incData.Description,
-		StartDate:   &incData.StartDate,
-		EndDate:     incData.EndDate,
-		Impact:      incData.Impact,
-		System:      *incData.System,
-		Type:        incData.Type,
-		Components:  []db.Component{*comp},
-	}
-
-	if err := createEvent(ctx, dbInst, log, &incIn, nil, nil); err != nil {
+		incIn := db.Incident{
+			Text:        &incData.Title,
+			Description: &incData.Description,
+			StartDate:   &incData.StartDate,
+			EndDate:     incData.EndDate,
+			Impact:      incData.Impact,
+			System:      *incData.System,
+			Type:        incData.Type,
+			Components:  []db.Component{*comp},
+		}
+		if err := createEventTx(ctx, dbInst, log, tx, &incIn, nil, nil); err != nil {
+			return err
+		}
+		result = &incIn
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	return &incIn, nil
+	return result, nil
 }
 
 func moveComponentFromToSystemIncidents(
@@ -1013,64 +1025,73 @@ func createEvent(
 	log.Info("start to save an event to the database")
 
 	err := dbInst.WithTx(ctx, func(tx *db.Tx) error {
-		id, err := dbInst.SaveIncidentTx(ctx, tx, inc)
-		if err != nil {
-			return err
-		}
-
-		inc.ID = id
-
-		log.Info("add initial status to the event", zap.Uint("eventID", inc.ID))
-		var statusText string
-		var status event.Status
-		timestamp := time.Now().UTC()
-		// Sometimes we have a gap between the start date and the current time.
-		// Example: the incident was created now, but we add an update with a detected status since 1-2 seconds.
-		// And on the FE it looks like the incident was created in the past.
-		// it doesn't affect planned events, like maintenance or info, because they have a start date in the future.
-		// However, if someone creates an incident with a start date in the past,
-		// we should set up the right timestamp for the status update.
-		if inc.StartDate.Before(timestamp) {
-			timestamp = *inc.StartDate
-		}
-
-		switch inc.Type {
-		case event.TypeInformation:
-			statusText = event.InfoPlannedStatusText()
-			status = event.InfoPlanned
-		case event.TypeMaintenance:
-			if inc.Status == event.MaintenancePendingReview {
-				statusText = event.MaintenancePendingReviewStatusText()
-				status = event.MaintenancePendingReview
-			} else {
-				statusText = event.MaintenancePlannedStatusText()
-				status = event.MaintenancePlanned
-			}
-		case event.TypeIncident:
-			statusText = event.IncidentDetectedStatusText()
-			status = event.IncidentDetected
-		}
-
-		inc.Statuses = append(inc.Statuses, db.IncidentStatus{
-			IncidentID: inc.ID,
-			Status:     status,
-			Text:       statusText,
-			Timestamp:  timestamp,
-			CreatedBy:  userID,
-		})
-		inc.Status = status
-
-		if err = dbInst.ModifyIncidentTx(ctx, tx, inc); err != nil {
-			return err
-		}
-
-		// A newly created maintenance has no previous status.
-		return publishMaintenanceChange(ctx, tx, pub, inc, "", userID)
+		return createEventTx(ctx, dbInst, log, tx, inc, userID, pub)
 	})
 	if err == nil && inc.Type == event.TypeMaintenance {
 		pub.Notify() // wake the worker after the commit
 	}
 	return err
+}
+
+// createEventTx saves an event and its initial status inside tx so callers can
+// keep a read-check-write sequence in one transaction.
+func createEventTx(
+	ctx context.Context, dbInst *db.DB, log *zap.Logger, tx *db.Tx,
+	inc *db.Incident, userID *string, pub *notification.Publisher,
+) error {
+	id, err := dbInst.SaveIncidentTx(ctx, tx, inc)
+	if err != nil {
+		return err
+	}
+
+	inc.ID = id
+
+	log.Info("add initial status to the event", zap.Uint("eventID", inc.ID))
+	var statusText string
+	var status event.Status
+	timestamp := time.Now().UTC()
+	// Sometimes we have a gap between the start date and the current time.
+	// Example: the incident was created now, but we add an update with a detected status since 1-2 seconds.
+	// And on the FE it looks like the incident was created in the past.
+	// it doesn't affect planned events, like maintenance or info, because they have a start date in the future.
+	// However, if someone creates an incident with a start date in the past,
+	// we should set up the right timestamp for the status update.
+	if inc.StartDate.Before(timestamp) {
+		timestamp = *inc.StartDate
+	}
+
+	switch inc.Type {
+	case event.TypeInformation:
+		statusText = event.InfoPlannedStatusText()
+		status = event.InfoPlanned
+	case event.TypeMaintenance:
+		if inc.Status == event.MaintenancePendingReview {
+			statusText = event.MaintenancePendingReviewStatusText()
+			status = event.MaintenancePendingReview
+		} else {
+			statusText = event.MaintenancePlannedStatusText()
+			status = event.MaintenancePlanned
+		}
+	case event.TypeIncident:
+		statusText = event.IncidentDetectedStatusText()
+		status = event.IncidentDetected
+	}
+
+	inc.Statuses = append(inc.Statuses, db.IncidentStatus{
+		IncidentID: inc.ID,
+		Status:     status,
+		Text:       statusText,
+		Timestamp:  timestamp,
+		CreatedBy:  userID,
+	})
+	inc.Status = status
+
+	if err = dbInst.ModifyIncidentTx(ctx, tx, inc); err != nil {
+		return err
+	}
+
+	// A newly created maintenance has no previous status.
+	return publishMaintenanceChange(ctx, tx, pub, inc, "", userID)
 }
 
 // optionalPublisher extracts the single optional publisher from a variadic arg.
