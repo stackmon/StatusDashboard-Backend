@@ -143,6 +143,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/ComponentAvailability"
+                  window:
+                    $ref: "#/components/schemas/AvailabilityWindow"
         "400":
           description: Invalid availability window.
           content:
@@ -549,6 +551,24 @@ components:
         errMsg:
           type: string
           example: internal server error
+    AvailabilityWindow:
+      type: object
+      required:
+        - start
+        - end
+        - months
+      properties:
+        start:
+          type: string
+          format: date-time
+          example: "2025-12-01T00:00:00Z"
+        end:
+          type: string
+          format: date-time
+          example: "2026-11-12T15:30:45Z"
+        months:
+          type: integer
+          example: 12
     ComponentAvailability:
       type: object
       required:
@@ -585,7 +605,7 @@ components:
               percentage:
                 type: number
                 format: float
-                example: 99.999666
+                example: 99.99967
     Incidents:
       type: object
       properties:
@@ -948,7 +968,7 @@ components:
     AvailabilityStartDate:
       name: start_date
       in: query
-      description: Start of the availability window (RFC3339 format). Defaults to the first day of the month 11 months before the end date.
+      description: Start of the availability window (RFC3339 format). Defaults to the first day of the month 11 months before the end date. The window may span at most 12 months of duration, so up to 13 calendar month labels.
       required: false
       schema:
         type: string
@@ -957,7 +977,7 @@ components:
     AvailabilityEndDate:
       name: end_date
       in: query
-      description: End of the availability window (RFC3339 format). Defaults to now. The window is capped at 12 months.
+      description: End of the availability window (RFC3339 format). Defaults to now and is capped at now. The window may span at most 12 months of duration, so up to 13 calendar month labels.
       required: false
       schema:
         type: string

@@ -751,6 +751,7 @@ func (db *DB) GetComponentsAsMap(ctx context.Context) (map[int]*Component, error
 func (db *DB) GetComponentsWithValues(ctx context.Context) ([]Component, error) {
 	rows, err := db.e.Component.Query().
 		WithAttributes().
+		Order(component.ByID(entsql.OrderAsc())).
 		All(ctx)
 	if err != nil {
 		return nil, err

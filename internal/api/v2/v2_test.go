@@ -2,6 +2,7 @@ package v2
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -31,10 +32,15 @@ func TestReturn404Handler(t *testing.T) {
 }
 
 func TestAvailabilityWindow(t *testing.T) {
-	now := time.Date(2026, time.November, 12, 15, 30, 0, 0, time.UTC)
+	now := time.Date(2026, time.November, 12, 15, 30, 45, 123456789, time.UTC)
+	truncatedNow := now.Truncate(time.Second)
 	defaultStart := time.Date(2025, time.December, 1, 0, 0, 0, 0, time.UTC)
-	withinWindow := now.AddDate(0, -3, 0)
-	tooEarly := now.AddDate(0, -13, 0)
+	withinWindow := truncatedNow.AddDate(0, -3, 0)
+	tooEarly := truncatedNow.AddDate(0, -13, 0)
+	futureEnd := truncatedNow.AddDate(0, 6, 0)
+	yearStart := time.Date(2024, time.November, 15, 0, 0, 0, 0, time.UTC)
+	yearEnd := time.Date(2025, time.November, 15, 0, 0, 0, 0, time.UTC)
+	oneDayOver := yearEnd.AddDate(0, 0, 1)
 
 	tests := []struct {
 		name      string
@@ -47,24 +53,50 @@ func TestAvailabilityWindow(t *testing.T) {
 		{
 			name:      "default window",
 			wantStart: defaultStart,
-			wantEnd:   now,
+			wantEnd:   truncatedNow,
 		},
 		{
 			name:      "custom window inside the default range",
 			start:     &withinWindow,
-			end:       &now,
+			end:       &truncatedNow,
 			wantStart: withinWindow,
-			wantEnd:   now,
+			wantEnd:   truncatedNow,
 		},
 		{
 			name:    "start after end",
-			start:   &now,
+			start:   &truncatedNow,
 			end:     &withinWindow,
 			wantErr: errors.ErrAvailabilityQueryInvalidFormat,
 		},
 		{
 			name:    "window longer than a year",
 			start:   &tooEarly,
+			wantErr: errors.ErrAvailabilityQueryInvalidFormat,
+		},
+		{
+			name:      "future end is capped at now",
+			end:       &futureEnd,
+			wantStart: defaultStart,
+			wantEnd:   truncatedNow,
+		},
+		{
+			name:      "future end keeps an explicit start",
+			start:     &withinWindow,
+			end:       &futureEnd,
+			wantStart: withinWindow,
+			wantEnd:   truncatedNow,
+		},
+		{
+			name:      "twelve months from the fifteenth",
+			start:     &yearStart,
+			end:       &yearEnd,
+			wantStart: yearStart,
+			wantEnd:   yearEnd,
+		},
+		{
+			name:    "one day over twelve months",
+			start:   &yearStart,
+			end:     &oneDayOver,
 			wantErr: errors.ErrAvailabilityQueryInvalidFormat,
 		},
 	}
@@ -84,24 +116,144 @@ func TestAvailabilityWindow(t *testing.T) {
 }
 
 func TestAvailabilityMonths(t *testing.T) {
-	start := time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC)
-	end := time.Date(2026, time.May, 2, 0, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name  string
+		start time.Time
+		end   time.Time
+		want  []time.Time
+	}{
+		{
+			name:  "months intersected by the window",
+			start: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC),
+			end:   time.Date(2026, time.May, 2, 0, 0, 0, 0, time.UTC),
+			want: []time.Time{
+				time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC),
+				time.Date(2026, time.April, 1, 0, 0, 0, 0, time.UTC),
+				time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			name:  "month starting at the window end is not listed",
+			start: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC),
+			end:   time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC),
+			want: []time.Time{
+				time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC),
+				time.Date(2026, time.April, 1, 0, 0, 0, 0, time.UTC),
+			},
+		},
+		{
+			name:  "window inside a single month",
+			start: time.Date(2026, time.March, 15, 10, 0, 0, 0, time.UTC),
+			end:   time.Date(2026, time.March, 20, 10, 0, 0, 0, time.UTC),
+			want: []time.Time{
+				time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC),
+			},
+		},
+	}
 
-	months := availabilityMonths(start, end)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, availabilityMonths(tc.start, tc.end))
+		})
+	}
+}
 
-	require.Len(t, months, 3)
-	assert.Equal(t, time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC), months[0])
-	assert.Equal(t, time.Date(2026, time.April, 1, 0, 0, 0, 0, time.UTC), months[1])
-	assert.Equal(t, time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC), months[2])
+func TestMergeComponentOutages(t *testing.T) {
+	at := func(day, hour int) time.Time {
+		return time.Date(2026, time.January, day, hour, 0, 0, 0, time.UTC)
+	}
+
+	tests := []struct {
+		name    string
+		outages []db.ComponentOutage
+		want    map[uint][]availabilityInterval
+	}{
+		{
+			name: "overlapping intervals are merged",
+			outages: []db.ComponentOutage{
+				{ComponentID: 1, Start: at(1, 0), End: at(10, 0)},
+				{ComponentID: 1, Start: at(5, 0), End: at(15, 0)},
+			},
+			want: map[uint][]availabilityInterval{
+				1: {{start: at(1, 0), end: at(15, 0)}},
+			},
+		},
+		{
+			name: "contained interval does not extend the outage",
+			outages: []db.ComponentOutage{
+				{ComponentID: 1, Start: at(1, 0), End: at(20, 0)},
+				{ComponentID: 1, Start: at(5, 0), End: at(10, 0)},
+			},
+			want: map[uint][]availabilityInterval{
+				1: {{start: at(1, 0), end: at(20, 0)}},
+			},
+		},
+		{
+			name: "touching intervals are merged",
+			outages: []db.ComponentOutage{
+				{ComponentID: 1, Start: at(1, 0), End: at(10, 0)},
+				{ComponentID: 1, Start: at(10, 0), End: at(15, 0)},
+			},
+			want: map[uint][]availabilityInterval{
+				1: {{start: at(1, 0), end: at(15, 0)}},
+			},
+		},
+		{
+			name: "disjoint intervals stay separate",
+			outages: []db.ComponentOutage{
+				{ComponentID: 1, Start: at(10, 0), End: at(15, 0)},
+				{ComponentID: 1, Start: at(1, 0), End: at(5, 0)},
+			},
+			want: map[uint][]availabilityInterval{
+				1: {
+					{start: at(1, 0), end: at(5, 0)},
+					{start: at(10, 0), end: at(15, 0)},
+				},
+			},
+		},
+		{
+			name: "multi-component incident stays on each component",
+			outages: []db.ComponentOutage{
+				{ComponentID: 1, Start: at(1, 0), End: at(5, 0)},
+				{ComponentID: 2, Start: at(1, 0), End: at(5, 0)},
+				{ComponentID: 1, Start: at(4, 0), End: at(8, 0)},
+			},
+			want: map[uint][]availabilityInterval{
+				1: {{start: at(1, 0), end: at(8, 0)}},
+				2: {{start: at(1, 0), end: at(5, 0)}},
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, mergeComponentOutages(tc.outages))
+		})
+	}
+}
+
+func TestAvailabilityPercentage(t *testing.T) {
+	tests := []struct {
+		name     string
+		downtime time.Duration
+		total    time.Duration
+		want     float64
+	}{
+		{name: "no downtime", total: 24 * time.Hour, want: 100},
+		{name: "full downtime", downtime: 24 * time.Hour, total: 24 * time.Hour, want: 0},
+		{name: "downtime beyond the window is clamped", downtime: 30 * time.Hour, total: 24 * time.Hour, want: 0},
+		{name: "zero total keeps 100", downtime: time.Hour, want: 100},
+		{name: "rounds to five decimals", downtime: time.Second, total: 3 * time.Second, want: 66.66667},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.InDelta(t, tc.want, availabilityPercentage(tc.downtime, tc.total), 0.000001)
+		})
+	}
 }
 
 func TestBuildMonthlyAvailability(t *testing.T) {
-	const (
-		precisionFactor = 100000.0
-		fullPercentage  = 100.0
-		roundFactor     = 0.5
-	)
-
 	now := time.Date(2026, time.November, 12, 15, 30, 0, 0, time.UTC)
 	start := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -11, 0)
 	months := availabilityMonths(start, now)
@@ -109,31 +261,32 @@ func TestBuildMonthlyAvailability(t *testing.T) {
 
 	stDate := time.Date(start.Year(), start.Month(), 21, 0, 0, 0, 0, time.UTC)
 	endDate := time.Date(start.Year(), start.Month()+1, 2, 20, 0, 0, 0, time.UTC)
-	firstMonthDowntime := time.Date(stDate.Year(), stDate.Month()+1, 1, 0, 0, 0, 0, time.UTC).Sub(stDate).Hours()
-	secondMonthDowntime := endDate.Sub(time.Date(endDate.Year(), endDate.Month(), 1, 0, 0, 0, 0, time.UTC)).Hours()
-	downtime := map[availabilityMonth]float64{
-		monthKey(stDate):  firstMonthDowntime,
-		monthKey(endDate): secondMonthDowntime,
-	}
+	firstMonthDowntime := time.Date(stDate.Year(), stDate.Month()+1, 1, 0, 0, 0, 0, time.UTC).Sub(stDate)
+	secondMonthDowntime := endDate.Sub(time.Date(endDate.Year(), endDate.Month(), 1, 0, 0, 0, 0, time.UTC))
+	intervals := []availabilityInterval{{start: stDate, end: endDate}}
 
-	calculateExpectedAvailability := func(downtimeHours, totalHours float64) float64 {
-		availability := fullPercentage - (downtimeHours / totalHours * fullPercentage)
-		return float64(int(availability*precisionFactor+roundFactor)) / precisionFactor
+	monthDuration := func(year int, month time.Month) time.Duration {
+		return time.Date(year, month+1, 1, 0, 0, 0, 0, time.UTC).
+			Sub(time.Date(year, month, 1, 0, 0, 0, 0, time.UTC))
+	}
+	calculateExpectedAvailability := func(downtime, total time.Duration) float64 {
+		availability := 100 * (1 - downtime.Seconds()/total.Seconds())
+		return math.Round(availability*100000) / 100000
 	}
 	firstMonthAvailability := calculateExpectedAvailability(
 		firstMonthDowntime,
-		hoursInMonth(stDate.Year(), int(stDate.Month())),
+		monthDuration(stDate.Year(), stDate.Month()),
 	)
 	secondMonthAvailability := calculateExpectedAvailability(
 		secondMonthDowntime,
-		hoursInMonth(endDate.Year(), int(endDate.Month())),
+		monthDuration(endDate.Year(), endDate.Month()),
 	)
 
-	result := buildMonthlyAvailability(months, downtime)
+	result := buildMonthlyAvailability(months, start, now, intervals)
 	require.Len(t, result, 12)
 
 	for _, item := range result {
-		want := fullPercentage
+		want := 100.0
 		switch {
 		case item.Year == stDate.Year() && item.Month == int(stDate.Month()):
 			want = firstMonthAvailability
@@ -143,11 +296,45 @@ func TestBuildMonthlyAvailability(t *testing.T) {
 		assert.InEpsilon(t, want, item.Percentage, 0.0001)
 	}
 
-	t.Run("ignores downtime outside the window", func(t *testing.T) {
-		outside := map[availabilityMonth]float64{monthKey(start.AddDate(0, -1, 0)): 1000}
+	t.Run("ongoing incident is clipped at the window end", func(t *testing.T) {
+		windowStart := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+		windowEnd := windowStart.Add(15*24*time.Hour + 12*time.Hour)
+		incidentStart := windowStart.Add(9 * 24 * time.Hour)
+		ongoing := []availabilityInterval{{start: incidentStart, end: windowEnd}}
 
-		for _, item := range buildMonthlyAvailability(months, outside) {
-			assert.InEpsilon(t, fullPercentage, item.Percentage, 0.0001)
+		monthly := buildMonthlyAvailability([]time.Time{windowStart}, windowStart, windowEnd, ongoing)
+		require.Len(t, monthly, 1)
+		want := calculateExpectedAvailability(windowEnd.Sub(incidentStart), windowEnd.Sub(windowStart))
+		assert.InEpsilon(t, want, monthly[0].Percentage, 0.0001)
+		assert.Less(t, monthly[0].Percentage, 100.0)
+	})
+
+	t.Run("full window outage reports zero", func(t *testing.T) {
+		windowStart := time.Date(2026, time.January, 1, 12, 0, 0, 0, time.UTC)
+		windowEnd := windowStart.Add(24 * time.Hour)
+		full := []availabilityInterval{{start: windowStart, end: windowEnd}}
+
+		monthly := buildMonthlyAvailability([]time.Time{windowStart}, windowStart, windowEnd, full)
+		require.Len(t, monthly, 1)
+		assert.InDelta(t, 0.0, monthly[0].Percentage, 0.000001)
+	})
+
+	t.Run("zero-length month keeps 100", func(t *testing.T) {
+		month := time.Date(2026, time.May, 1, 0, 0, 0, 0, time.UTC)
+
+		monthly := buildMonthlyAvailability([]time.Time{month}, month, month, nil)
+		require.Len(t, monthly, 1)
+		assert.InDelta(t, 100.0, monthly[0].Percentage, 0.000001)
+	})
+
+	t.Run("ignores downtime outside the window", func(t *testing.T) {
+		outside := []availabilityInterval{{
+			start: start.AddDate(0, -1, 0),
+			end:   start.AddDate(0, -1, 0).Add(time.Hour),
+		}}
+
+		for _, item := range buildMonthlyAvailability(months, start, now, outside) {
+			assert.InEpsilon(t, 100.0, item.Percentage, 0.0001)
 		}
 	})
 }

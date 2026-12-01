@@ -209,17 +209,26 @@ whose status is not a terminal one (`resolved`, `completed`, `cancelled`, `pendi
 
 ## Availability — `GET /v2/availability`
 
-Availability is `100 - downtime / totalHours * 100`, rounded to five decimals, and only counts
-incidents with an impact of exactly `3` (outage) that have an `end_date`. The window is 12 months
-ending with the current one, i.e. it starts on the first day of the month 11 months back; downtime is
-clipped to that window. The optional `start_date` and `end_date` query parameters (RFC3339) narrow or
-shift the window; it may cover at most 12 calendar months. Downtime is aggregated in the database
-over the requested window.
+Availability is `100 - downtime / totalHours * 100`, clamped to `[0, 100]` and rounded to five
+decimals. Only incidents with an impact of exactly `3` (outage) contribute; an incident that is
+still open counts up to the end of the window, and soft-deleted incidents are ignored. Overlapping
+outages on the same component are merged before downtime is summed, so downtime never exceeds the
+window length. An incident linked to several components counts for each of them.
 
-Every component of `GET /v2/components` is reported as
-`{id, name, region, availability: [{year, month, percentage}]}`, with all 12 months listed
-(100 % for months without an outage) and the months ordered newest first. Only a component that has
-no recorded incident at all comes back with an empty `availability` array.
+The window is 12 months ending with the current one, i.e. it starts on the first day of the month 11
+months back. The optional `start_date` and `end_date` query parameters (RFC3339) narrow or shift the
+window; a window may span at most 12 months of duration, and `end_date` is capped at the current
+time. The denominator of a month is the part of that month inside the window: the current month and
+custom boundaries are partial, while complete months use the full month.
+
+The response is `{window: {start, end, months}, data: [...]}`. `window` is the effective reporting
+window (`start` and `end` are RFC3339, `months` is the number of reported months). Because the limit
+is measured by duration, a window that starts and ends on the same day of different months can
+include 13 calendar month labels. Every component
+of `GET /v2/components` appears in `data` as
+`{id, name, region, availability: [{year, month, percentage}]}`. Every component lists every month
+of the window, with 100 % for months that have no outage, ordered newest first. Components are
+ordered by `id`.
 
 ## RSS — `GET /rss/`
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"sort"
 	"time"
@@ -1532,6 +1533,14 @@ type ComponentAvailability struct {
 	Region       string                `json:"region"`
 }
 
+// AvailabilityWindow describes the effective reporting window of a
+// GET /v2/availability response.
+type AvailabilityWindow struct {
+	Start  time.Time `json:"start"`
+	End    time.Time `json:"end"`
+	Months int       `json:"months"`
+}
+
 type ComponentID struct {
 	ID int `json:"id" uri:"id" binding:"required,gte=0,lte=2147483647"`
 }
@@ -1732,18 +1741,18 @@ func GetComponentsAvailabilityHandler(dbInst *db.DB, logger *zap.Logger) gin.Han
 			return
 		}
 
-		downtime, err := dbInst.GetComponentDowntime(ctx, start, end)
+		outages, err := dbInst.GetComponentOutages(ctx, start, end)
 		if err != nil {
 			apiErrors.RaiseInternalErr(c, err)
 			return
 		}
 
 		months := availabilityMonths(start, end)
-		downtimeByComponent := groupComponentDowntime(downtime)
+		outagesByComponent := mergeComponentOutages(outages)
 
 		availability := make([]*ComponentAvailability, len(components))
 		for index, comp := range components {
-			monthly := buildMonthlyAvailability(months, downtimeByComponent[comp.ID])
+			monthly := buildMonthlyAvailability(months, start, end, outagesByComponent[comp.ID])
 			sortComponentAvailability(monthly)
 
 			availability[index] = &ComponentAvailability{
@@ -1754,7 +1763,14 @@ func GetComponentsAvailabilityHandler(dbInst *db.DB, logger *zap.Logger) gin.Han
 			}
 		}
 
-		c.JSON(http.StatusOK, gin.H{"data": availability})
+		c.JSON(http.StatusOK, gin.H{
+			"data": availability,
+			"window": AvailabilityWindow{
+				Start:  start,
+				End:    end,
+				Months: len(months),
+			},
+		})
 	}
 }
 
@@ -1767,20 +1783,45 @@ func componentRegion(comp db.Component) string {
 	return ""
 }
 
-type availabilityMonth int
-
-func monthKey(month time.Time) availabilityMonth {
-	return availabilityMonth(month.Year()*12 + int(month.Month()) - 1)
+type availabilityInterval struct {
+	start time.Time
+	end   time.Time
 }
 
-func groupComponentDowntime(rows []db.ComponentDowntime) map[uint]map[availabilityMonth]float64 {
-	grouped := make(map[uint]map[availabilityMonth]float64, len(rows))
-	for _, row := range rows {
-		if grouped[row.ComponentID] == nil {
-			grouped[row.ComponentID] = make(map[availabilityMonth]float64)
-		}
-		grouped[row.ComponentID][monthKey(row.Month)] += row.Hours
+// mergeComponentOutages groups outage rows by component and merges overlapping
+// or touching intervals. An incident linked to several components stays in
+// each component's group; only same-component overlaps are deduplicated.
+func mergeComponentOutages(outages []db.ComponentOutage) map[uint][]availabilityInterval {
+	grouped := make(map[uint][]availabilityInterval, len(outages))
+	for _, outage := range outages {
+		grouped[outage.ComponentID] = append(grouped[outage.ComponentID], availabilityInterval{
+			start: outage.Start,
+			end:   outage.End,
+		})
 	}
+
+	for componentID, intervals := range grouped {
+		sort.Slice(intervals, func(i, j int) bool {
+			if intervals[i].start.Equal(intervals[j].start) {
+				return intervals[i].end.Before(intervals[j].end)
+			}
+			return intervals[i].start.Before(intervals[j].start)
+		})
+
+		merged := make([]availabilityInterval, 0, len(intervals))
+		for _, interval := range intervals {
+			last := len(merged) - 1
+			if last < 0 || interval.start.After(merged[last].end) {
+				merged = append(merged, interval)
+				continue
+			}
+			if interval.end.After(merged[last].end) {
+				merged[last].end = interval.end
+			}
+		}
+		grouped[componentID] = merged
+	}
+
 	return grouped
 }
 
@@ -1789,11 +1830,17 @@ func groupComponentDowntime(rows []db.ComponentDowntime) map[uint]map[availabili
 const availabilityWindowMonths = 12
 
 // availabilityWindow resolves the reporting window. Without parameters it is
-// the trailing 12 months ending with the current month.
+// the trailing 12 months ending with the current month. now is truncated to
+// seconds, and a requested end in the future is capped at now.
 func availabilityWindow(queryStart, queryEnd *time.Time, now time.Time) (time.Time, time.Time, error) {
+	now = now.UTC().Truncate(time.Second)
+
 	end := now
 	if queryEnd != nil {
 		end = queryEnd.UTC()
+		if end.After(now) {
+			end = now
+		}
 	}
 
 	start := time.Date(end.Year(), end.Month(), 1, 0, 0, 0, 0, time.UTC).
@@ -1802,22 +1849,24 @@ func availabilityWindow(queryStart, queryEnd *time.Time, now time.Time) (time.Ti
 		start = queryStart.UTC()
 	}
 
-	if !start.Before(end) || availabilityMonthCount(start, end) > availabilityWindowMonths {
+	if !start.Before(end) || end.After(start.AddDate(0, availabilityWindowMonths, 0)) {
 		return time.Time{}, time.Time{}, apiErrors.ErrAvailabilityQueryInvalidFormat
 	}
 
 	return start, end, nil
 }
 
-func availabilityMonthCount(start, end time.Time) int {
-	return (end.Year()-start.Year())*12 + int(end.Month()-start.Month()) + 1
-}
-
+// availabilityMonths lists the calendar months that intersect [start, end]. A
+// month that only touches the end boundary (end is exactly its first instant)
+// has no overlap and is not listed.
 func availabilityMonths(start, end time.Time) []time.Time {
 	first := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
 	last := time.Date(end.Year(), end.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if end.Equal(last) {
+		last = last.AddDate(0, -1, 0)
+	}
 
-	months := make([]time.Time, 0, availabilityMonthCount(start, end))
+	months := make([]time.Time, 0, availabilityWindowMonths+1)
 	for month := first; !month.After(last); month = month.AddDate(0, 1, 0) {
 		months = append(months, month)
 	}
@@ -1825,27 +1874,76 @@ func availabilityMonths(start, end time.Time) []time.Time {
 	return months
 }
 
-func buildMonthlyAvailability(months []time.Time, downtime map[availabilityMonth]float64) []MonthlyAvailability {
-	const (
-		precisionFactor = 100000
-		fullPercentage  = 100
-		roundFactor     = 0.5
-	)
-
+func buildMonthlyAvailability(
+	months []time.Time, start, end time.Time, intervals []availabilityInterval,
+) []MonthlyAvailability {
 	monthlyAvailability := make([]MonthlyAvailability, 0, len(months))
 	for _, month := range months {
-		totalHours := hoursInMonth(month.Year(), int(month.Month()))
-		percentage := fullPercentage - (downtime[monthKey(month)] / totalHours * fullPercentage)
-		percentage = float64(int(percentage*precisionFactor+roundFactor)) / precisionFactor
+		monthStart := month
+		monthEnd := month.AddDate(0, 1, 0)
+		windowStart := laterTime(monthStart, start)
+		windowEnd := earlierTime(monthEnd, end)
+
+		downtime := downtimeOverlap(intervals, windowStart, windowEnd)
+		total := overlapDuration(monthStart, monthEnd, start, end)
 
 		monthlyAvailability = append(monthlyAvailability, MonthlyAvailability{
 			Year:       month.Year(),
 			Month:      int(month.Month()),
-			Percentage: percentage,
+			Percentage: availabilityPercentage(downtime, total),
 		})
 	}
 
 	return monthlyAvailability
+}
+
+// availabilityPercentage converts merged downtime inside a month into the
+// reported availability. A month with no requested time at all keeps 100.
+func availabilityPercentage(downtime, total time.Duration) float64 {
+	const (
+		precisionFactor = 100000
+		fullPercentage  = 100.0
+	)
+
+	if total <= 0 {
+		return fullPercentage
+	}
+
+	percentage := fullPercentage * (1 - downtime.Seconds()/total.Seconds())
+	percentage = math.Min(fullPercentage, math.Max(0, percentage))
+
+	return math.Round(percentage*precisionFactor) / precisionFactor
+}
+
+func downtimeOverlap(intervals []availabilityInterval, start, end time.Time) time.Duration {
+	var total time.Duration
+	for _, interval := range intervals {
+		total += overlapDuration(interval.start, interval.end, start, end)
+	}
+	return total
+}
+
+func overlapDuration(start, end, otherStart, otherEnd time.Time) time.Duration {
+	overlapStart := laterTime(start, otherStart)
+	overlapEnd := earlierTime(end, otherEnd)
+	if !overlapEnd.After(overlapStart) {
+		return 0
+	}
+	return overlapEnd.Sub(overlapStart)
+}
+
+func laterTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func earlierTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 func sortComponentAvailability(availabilities []MonthlyAvailability) {
@@ -1855,13 +1953,6 @@ func sortComponentAvailability(availabilities []MonthlyAvailability) {
 		}
 		return availabilities[i].Year > availabilities[j].Year
 	})
-}
-
-func hoursInMonth(year int, month int) float64 {
-	firstDay := time.Date(year, time.Month(month), 1, 0, 0, 0, 0, time.UTC)
-	nextMonth := firstDay.AddDate(0, 1, 0)
-
-	return float64(nextMonth.Sub(firstDay).Hours())
 }
 
 type EventUpdateData struct {
