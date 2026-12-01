@@ -978,18 +978,7 @@ func (db *DB) ExtractComponentsToNewIncident(
 
 	timeNow := time.Now().UTC()
 
-	inc := &Incident{
-		Text:        &text,
-		Description: description,
-		StartDate:   &timeNow,
-		EndDate:     nil,
-		Impact:      &impact,
-		Statuses:    []IncidentStatus{},
-		Status:      event.OutDatedSystem,
-		System:      false,
-		Type:        event.TypeIncident,
-		Components:  comp,
-	}
+	var inc *Incident
 
 	err := db.WithTx(ctx, func(tx *Tx) error {
 		// The caller loaded the source incident before this transaction, so lock
@@ -1008,7 +997,29 @@ func (db *DB) ExtractComponentsToNewIncident(
 			return readErr
 		}
 		comp = freshComps
-		inc.Components = comp
+
+		// Extraction splits the source incident, it does not start a new outage:
+		// the moved components keep the source interval. Only the moved from/to
+		// statuses below are stamped with the extraction time.
+		startDate := *incOld.StartDate
+		var endDate *time.Time
+		if incOld.EndDate != nil {
+			end := *incOld.EndDate
+			endDate = &end
+		}
+
+		inc = &Incident{
+			Text:        &text,
+			Description: description,
+			StartDate:   &startDate,
+			EndDate:     endDate,
+			Impact:      &impact,
+			Statuses:    []IncidentStatus{},
+			Status:      event.OutDatedSystem,
+			System:      false,
+			Type:        event.TypeIncident,
+			Components:  comp,
+		}
 
 		if _, saveErr := db.SaveIncidentTx(ctx, tx, inc); saveErr != nil {
 			return saveErr

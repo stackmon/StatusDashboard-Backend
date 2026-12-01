@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -172,6 +173,166 @@ func TestExtractComponentsAbortsOnSoftDeletedComponent(t *testing.T) {
 	assert.Equal(t, int64(0), tableCount(t, g, "incident", "text = $1", newText))
 	assert.Equal(t, int64(1), tableCount(t, g, "incident_component_relation",
 		"incident_id = $1 AND component_id = $2", oldID, comp.ID))
+}
+
+// TestExtractComponentsKeepsOpenIncidentInterval extracts a component from an
+// open incident and checks that the new incident keeps the source interval: the
+// downtime between the original start and the extraction must not be dropped.
+func TestExtractComponentsKeepsOpenIncidentInterval(t *testing.T) {
+	ctx := context.Background()
+	d, _ := newNotifDB(t)
+
+	compA := newProbeComponent("extract probe "+uuid.NewString(), "EU-DE")
+	compB := newProbeComponent("extract probe "+uuid.NewString(), "EU-DE")
+	for _, c := range []*db.Component{compA, compB} {
+		_, err := d.SaveComponent(ctx, c)
+		require.NoError(t, err)
+	}
+
+	start := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Microsecond)
+	impact := 2
+	oldText := "source incident " + uuid.NewString()
+
+	oldID, err := d.SaveIncident(ctx, &db.Incident{
+		Text:       &oldText,
+		StartDate:  &start,
+		Impact:     &impact,
+		Status:     event.OutDatedSystem,
+		Type:       event.TypeIncident,
+		Components: []db.Component{*compA, *compB},
+	})
+	require.NoError(t, err)
+
+	incOld, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+	require.Len(t, incOld.Components, 2)
+
+	extractedAt := time.Now().UTC()
+	newText := "extracted incident " + uuid.NewString()
+	description := "open interval probe"
+	inc, err := d.ExtractComponentsToNewIncident(
+		ctx, []db.Component{*compA}, incOld, impact, newText, &description,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, inc.StartDate)
+	assert.Equal(t, start, inc.StartDate.Truncate(time.Microsecond),
+		"the extracted incident must inherit the source start")
+	assert.Nil(t, inc.EndDate,
+		"extraction from an open incident must leave the extracted incident open")
+
+	newStored, err := d.GetIncident(ctx, int(inc.ID))
+	require.NoError(t, err)
+	require.NotNil(t, newStored.StartDate)
+	assert.Equal(t, start, newStored.StartDate.Truncate(time.Microsecond))
+	assert.Nil(t, newStored.EndDate)
+	assert.ElementsMatch(t, []uint{compA.ID}, incidentComponentIDs(newStored))
+
+	oldStored, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+	require.NotNil(t, oldStored.StartDate)
+	assert.Equal(t, start, oldStored.StartDate.Truncate(time.Microsecond))
+	assert.ElementsMatch(t, []uint{compB.ID}, incidentComponentIDs(oldStored),
+		"the extracted component must be removed from the source incident")
+
+	movedFrom := incidentStatusWithText(t, newStored, "moved from")
+	assert.WithinDuration(t, extractedAt, movedFrom.Timestamp, time.Minute,
+		"the moved from status must stay at the extraction time")
+	assert.NotEqual(t, start, movedFrom.Timestamp.UTC().Truncate(time.Microsecond))
+
+	movedTo := incidentStatusWithText(t, oldStored, "moved to")
+	assert.WithinDuration(t, extractedAt, movedTo.Timestamp, time.Minute,
+		"the moved to status must stay at the extraction time")
+	assert.NotEqual(t, start, movedTo.Timestamp.UTC().Truncate(time.Microsecond))
+}
+
+// TestExtractComponentsKeepsClosedIncidentInterval extracts from a closed
+// incident and checks that the new incident covers the same closed interval, so
+// the moved components keep the recorded downtime.
+func TestExtractComponentsKeepsClosedIncidentInterval(t *testing.T) {
+	ctx := context.Background()
+	d, _ := newNotifDB(t)
+
+	compA := newProbeComponent("extract probe "+uuid.NewString(), "EU-FR")
+	compB := newProbeComponent("extract probe "+uuid.NewString(), "EU-FR")
+	for _, c := range []*db.Component{compA, compB} {
+		_, err := d.SaveComponent(ctx, c)
+		require.NoError(t, err)
+	}
+
+	start := time.Now().UTC().Add(-3 * time.Hour).Truncate(time.Microsecond)
+	end := start.Add(45 * time.Minute)
+	impact := 2
+	oldText := "source incident " + uuid.NewString()
+
+	oldID, err := d.SaveIncident(ctx, &db.Incident{
+		Text:       &oldText,
+		StartDate:  &start,
+		EndDate:    &end,
+		Impact:     &impact,
+		Status:     event.OutDatedSystem,
+		Type:       event.TypeIncident,
+		Components: []db.Component{*compA, *compB},
+	})
+	require.NoError(t, err)
+
+	incOld, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+	require.NotNil(t, incOld.EndDate)
+
+	extractedAt := time.Now().UTC()
+	newText := "extracted incident " + uuid.NewString()
+	description := "closed interval probe"
+	inc, err := d.ExtractComponentsToNewIncident(
+		ctx, []db.Component{*compA}, incOld, impact, newText, &description,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, inc.StartDate)
+	require.NotNil(t, inc.EndDate)
+	assert.Equal(t, start, inc.StartDate.Truncate(time.Microsecond),
+		"the extracted incident must inherit the source start")
+	assert.Equal(t, end, inc.EndDate.Truncate(time.Microsecond),
+		"the extracted incident must inherit the source end")
+	assert.Equal(t, event.OutDatedSystem, inc.Status,
+		"closed extraction keeps the stored SYSTEM status; the API normalizes it")
+
+	newStored, err := d.GetIncident(ctx, int(inc.ID))
+	require.NoError(t, err)
+	require.NotNil(t, newStored.StartDate)
+	require.NotNil(t, newStored.EndDate)
+	assert.Equal(t, start, newStored.StartDate.Truncate(time.Microsecond))
+	assert.Equal(t, end, newStored.EndDate.Truncate(time.Microsecond))
+	assert.ElementsMatch(t, []uint{compA.ID}, incidentComponentIDs(newStored))
+
+	oldStored, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+	require.NotNil(t, oldStored.EndDate)
+	assert.Equal(t, end, oldStored.EndDate.Truncate(time.Microsecond),
+		"the source incident must keep its end date")
+	assert.ElementsMatch(t, []uint{compB.ID}, incidentComponentIDs(oldStored),
+		"the extracted component must be removed from the source incident")
+
+	movedFrom := incidentStatusWithText(t, newStored, "moved from")
+	assert.WithinDuration(t, extractedAt, movedFrom.Timestamp, time.Minute,
+		"the moved from status must stay at the extraction time")
+	assert.NotEqual(t, start, movedFrom.Timestamp.UTC().Truncate(time.Microsecond))
+
+	movedTo := incidentStatusWithText(t, oldStored, "moved to")
+	assert.WithinDuration(t, extractedAt, movedTo.Timestamp, time.Minute,
+		"the moved to status must stay at the extraction time")
+	assert.NotEqual(t, start, movedTo.Timestamp.UTC().Truncate(time.Microsecond))
+}
+
+func incidentStatusWithText(t *testing.T, inc *db.Incident, substr string) db.IncidentStatus {
+	t.Helper()
+
+	for _, status := range inc.Statuses {
+		if strings.Contains(status.Text, substr) {
+			return status
+		}
+	}
+	t.Fatalf("no status containing %q on incident %d", substr, inc.ID)
+
+	return db.IncidentStatus{}
 }
 
 func incidentComponentIDs(inc *db.Incident) []uint {
