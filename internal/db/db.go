@@ -655,6 +655,29 @@ func (db *DB) GetComponent(ctx context.Context, id int) (*Component, error) {
 	return &comp, nil
 }
 
+// GetIncidentComponents returns the components currently linked to the incident.
+func (db *DB) GetIncidentComponents(ctx context.Context, incidentID int) ([]Component, error) {
+	e, err := db.e.Incident.Query().
+		Where(incident.IDEQ(incidentID)).
+		WithComponents(func(q *ent.ComponentQuery) {
+			q.Select(component.FieldID, component.FieldName)
+		}).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, ErrDBIncidentDSNotExist
+		}
+		return nil, err
+	}
+
+	components := make([]Component, 0, len(e.Edges.Components))
+	for _, c := range e.Edges.Components {
+		components = append(components, componentFromEnt(c))
+	}
+
+	return components, nil
+}
+
 func (db *DB) GetComponentsAsMap(ctx context.Context) (map[int]*Component, error) {
 	rows, err := db.e.Component.Query().All(ctx)
 	if err != nil {

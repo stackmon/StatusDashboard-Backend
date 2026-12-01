@@ -874,6 +874,15 @@ func shouldSkipIncident(inc *db.Incident) bool {
 	return inc.Type == event.TypeInformation || inc.Type == event.TypeMaintenance
 }
 
+// incidentStore is the subset of the database facade needed to move a
+// component between incidents; tests replace it with a stub.
+type incidentStore interface {
+	GetIncidentComponents(ctx context.Context, incidentID int) ([]db.Component, error)
+	MoveComponentFromOldToAnotherIncident(
+		ctx context.Context, comp *db.Component, incOld, incNew *db.Incident, closeOld bool,
+	) (*db.Incident, error)
+}
+
 // tryMoveComponentIfFound attempts to move a component if it's found in the given incident.
 func tryMoveComponentIfFound(
 	ctx context.Context,
@@ -884,12 +893,32 @@ func tryMoveComponentIfFound(
 	incIn *db.Incident,
 	compResult *ProcessComponentResp,
 ) (bool, error) {
+	return moveComponentIfFound(ctx, dbInst, log, comp, inc, incIn, compResult)
+}
+
+func moveComponentIfFound(
+	ctx context.Context,
+	store incidentStore,
+	log *zap.Logger,
+	comp *db.Component,
+	inc *db.Incident,
+	incIn *db.Incident,
+	compResult *ProcessComponentResp,
+) (bool, error) {
 	for _, incComp := range inc.Components {
 		if comp.ID == incComp.ID {
 			log.Info("found the component in the opened incident", zap.Any("component", comp), zap.Any("incident", inc))
 
-			closeInc := len(inc.Components) == 1
-			incident, err := dbInst.MoveComponentFromOldToAnotherIncident(ctx, comp, inc, incIn, closeInc)
+			// inc.Components is the snapshot fetched before this request created
+			// its incident; reload so the close decision reflects the current
+			// component list.
+			components, err := store.GetIncidentComponents(ctx, int(inc.ID))
+			if err != nil {
+				return false, err
+			}
+
+			closeInc := len(components) == 1
+			incident, err := store.MoveComponentFromOldToAnotherIncident(ctx, comp, inc, incIn, closeInc)
 			if err != nil {
 				return false, err
 			}
