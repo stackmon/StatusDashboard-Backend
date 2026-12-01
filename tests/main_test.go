@@ -235,6 +235,7 @@ func initRoutesV2(t *testing.T, c *gin.Engine, dbInst *db.DB, authn *auth.Provid
 		v2.PatchEventUpdateTextHandler(dbInst, logger))
 
 	v2Api.GET("availability", v2.GetComponentsAvailabilityHandler(dbInst, logger))
+	v2Api.GET("availability/summary", v2.GetAvailabilitySummaryHandler(dbInst, logger))
 }
 
 func truncateIncidents(t *testing.T) {

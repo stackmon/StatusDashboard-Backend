@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	v2IncidentsEndpoint    = "/v2/incidents"
-	v2AvailabilityEndpoint = "/v2/availability"
-	v2EventsEndpoint       = "/v2/events"
+	v2IncidentsEndpoint           = "/v2/incidents"
+	v2AvailabilityEndpoint        = "/v2/availability"
+	v2AvailabilitySummaryEndpoint = "/v2/availability/summary"
+	v2EventsEndpoint              = "/v2/events"
 )
 
 // V2IncidentsListResponse defines the expected structure for the GET /v2/incidents endpoint.
@@ -1818,6 +1819,71 @@ func getAvailabilityComponent(t *testing.T, r *gin.Engine, componentID int, quer
 
 	t.Fatalf("component %d is missing from the availability response", componentID)
 	return v2.ComponentAvailability{}
+}
+
+func TestV2GetAvailabilitySummary(t *testing.T) {
+	truncateIncidents(t)
+	t.Logf("start to test GET %s", v2AvailabilitySummaryEndpoint)
+	r := initTests(t)
+
+	impact := 3
+	system := false
+	now := time.Now().UTC()
+
+	// The previous calendar month is inside the six-month window and is
+	// reported as a complete month.
+	affectedMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).AddDate(0, -1, 0)
+	incidentEnd := affectedMonth.Add(48 * time.Hour)
+
+	incData := v2.IncidentData{
+		Title:      "Availability summary outage on two components",
+		Impact:     &impact,
+		Components: []int{1, 3},
+		StartDate:  affectedMonth,
+		System:     &system,
+		Type:       event.TypeIncident,
+	}
+
+	created := v2CreateIncident(t, r, &incData)
+	require.NotNil(t, created)
+	require.Len(t, created.Result, 2)
+
+	incident := v2GetIncident(t, r, created.Result[0].IncidentID)
+	incident.EndDate = &incidentEnd
+	v2PatchIncident(t, r, incident)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodGet, v2AvailabilitySummaryEndpoint, nil)
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	var summary v2.AvailabilitySummary
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &summary))
+
+	require.Len(t, summary.Monthly, 6, "the summary always reports six months")
+	assert.Equal(t, 6, summary.Window.Months)
+	assert.False(t, summary.Window.End.After(time.Now().UTC()), "window end must not be in the future")
+	assert.GreaterOrEqual(t, summary.ComponentsAffected, 2)
+	assert.GreaterOrEqual(t, summary.ComponentsTotal, summary.ComponentsAffected)
+	assert.Less(t, summary.Percentage, 100.0)
+
+	for i := 1; i < len(summary.Monthly); i++ {
+		newer, older := summary.Monthly[i-1], summary.Monthly[i]
+		assert.True(t,
+			newer.Year > older.Year || (newer.Year == older.Year && newer.Month > older.Month),
+			"monthly entries must be newest first",
+		)
+	}
+
+	foundAffectedMonth := false
+	for _, month := range summary.Monthly {
+		if month.Year == affectedMonth.Year() && month.Month == int(affectedMonth.Month()) {
+			foundAffectedMonth = true
+			assert.Less(t, month.Percentage, 100.0,
+				"a month with an impact-3 incident on two components must be below 100%%")
+		}
+	}
+	assert.True(t, foundAffectedMonth, "the affected month must be present")
 }
 
 func TestV2PatchIncidentUpdateHandler(t *testing.T) {
