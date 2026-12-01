@@ -546,13 +546,27 @@ func addComponentToIncident(
 
 // ReOpenIncident the special function if you need to NULL your end_date.
 func (db *DB) ReOpenIncident(ctx context.Context, inc *Incident) error {
-	err := db.e.Incident.UpdateOneID(int(inc.ID)).
-		ClearEndDate().
-		Exec(ctx)
-	if ent.IsNotFound(err) {
-		return nil
+	if inc.Version == nil {
+		return errors.New("version is required for incident modification")
 	}
-	return err
+
+	expectedVersion := *inc.Version
+	newVersion := expectedVersion + 1
+
+	affected, err := db.e.Incident.Update().
+		Where(incident.IDEQ(int(inc.ID)), incident.VersionEQ(expectedVersion)).
+		ClearEndDate().
+		SetVersion(newVersion).
+		Save(ctx)
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrVersionConflict
+	}
+
+	inc.Version = &newVersion
+	return nil
 }
 
 // GetEventsByComponentID retrieves all public events associated with a specific component ID.
