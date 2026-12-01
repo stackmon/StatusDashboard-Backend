@@ -132,6 +132,48 @@ func TestExtractComponentsUsesFreshIncidentState(t *testing.T) {
 		"the extraction must keep the version written by the concurrent change")
 }
 
+// TestExtractComponentsAbortsOnSoftDeletedComponent soft-deletes a component
+// between the caller's read and the extraction; the re-read must treat it as
+// missing instead of extracting it with stale attributes.
+func TestExtractComponentsAbortsOnSoftDeletedComponent(t *testing.T) {
+	ctx := context.Background()
+	d, g := newNotifDB(t)
+
+	comp := newProbeComponent("extract probe "+uuid.NewString(), "EU-FR")
+	_, err := d.SaveComponent(ctx, comp)
+	require.NoError(t, err)
+
+	start := time.Now().UTC()
+	impact := 2
+	oldText := "source incident " + uuid.NewString()
+	oldID, err := d.SaveIncident(ctx, &db.Incident{
+		Text:       &oldText,
+		StartDate:  &start,
+		Impact:     &impact,
+		Status:     event.OutDatedSystem,
+		Type:       event.TypeIncident,
+		Components: []db.Component{*comp},
+	})
+	require.NoError(t, err)
+
+	incOld, err := d.GetIncident(ctx, int(oldID))
+	require.NoError(t, err)
+
+	_, err = g.Exec("UPDATE component SET deleted_at = now() WHERE id = $1", comp.ID)
+	require.NoError(t, err)
+
+	newText := "extracted incident " + uuid.NewString()
+	description := "soft delete probe"
+	_, err = d.ExtractComponentsToNewIncident(
+		ctx, []db.Component{*comp}, incOld, impact, newText, &description,
+	)
+	require.ErrorIs(t, err, db.ErrDBComponentDSNotExist)
+
+	assert.Equal(t, int64(0), tableCount(t, g, "incident", "text = $1", newText))
+	assert.Equal(t, int64(1), tableCount(t, g, "incident_component_relation",
+		"incident_id = $1 AND component_id = $2", oldID, comp.ID))
+}
+
 func incidentComponentIDs(inc *db.Incident) []uint {
 	ids := make([]uint, len(inc.Components))
 	for i := range inc.Components {

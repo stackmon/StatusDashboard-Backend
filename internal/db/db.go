@@ -875,7 +875,7 @@ func (db *DB) currentComponentsTx(ctx context.Context, tx *Tx, comps []Component
 	}
 
 	rows, err := db.clientFor(tx).Component.Query().
-		Where(component.IDIn(ids...)).
+		Where(component.IDIn(ids...), component.DeletedAtIsNil()).
 		WithAttributes().
 		All(ctx)
 	if err != nil {

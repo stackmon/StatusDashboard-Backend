@@ -50,7 +50,9 @@ func lockComponentName(ctx context.Context, raw entsql.ExecQuerier, name, region
 
 // lockIncidentRows takes row locks on the given incidents until the surrounding
 // transaction ends. Rows are locked in ascending id order so transactions that
-// touch the same pair cannot deadlock.
+// touch the same pair cannot deadlock. Only the named rows are locked: two
+// extractions from different incidents that share a component stay unserialized,
+// which is accepted and out of scope here.
 func lockIncidentRows(ctx context.Context, raw entsql.ExecQuerier, ids ...uint) error {
 	ordered := slices.Clone(ids)
 	slices.Sort(ordered)
