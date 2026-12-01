@@ -247,6 +247,184 @@ func TestCheckPatchDataDescriptionLength(t *testing.T) {
 	}
 }
 
+func TestCheckPatchDataClosedMaintenanceStatus(t *testing.T) {
+	impact := 0
+	endDate := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+
+	tests := []struct {
+		name        string
+		stored      event.Status
+		incoming    event.Status
+		expectedErr error
+	}{
+		{
+			name:     "planned maintenance can start",
+			stored:   event.MaintenancePlanned,
+			incoming: event.MaintenanceInProgress,
+		},
+		{
+			name:     "in-progress maintenance can complete",
+			stored:   event.MaintenanceInProgress,
+			incoming: event.MaintenanceCompleted,
+		},
+		{
+			name:        "completed maintenance cannot go back to planned",
+			stored:      event.MaintenanceCompleted,
+			incoming:    event.MaintenancePlanned,
+			expectedErr: errors.ErrIncidentPatchClosedMaintenanceStatus,
+		},
+		{
+			name:        "cancelled maintenance cannot start",
+			stored:      event.MaintenanceCancelled,
+			incoming:    event.MaintenanceInProgress,
+			expectedErr: errors.ErrIncidentPatchClosedMaintenanceStatus,
+		},
+		{
+			name:     "completed maintenance can be cancelled",
+			stored:   event.MaintenanceCompleted,
+			incoming: event.MaintenanceCancelled,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := &db.Incident{
+				Type:    event.TypeMaintenance,
+				Impact:  &impact,
+				EndDate: &endDate,
+				Status:  tc.stored,
+			}
+			incoming := &PatchIncidentData{
+				Status:     tc.incoming,
+				UpdateDate: endDate.Add(time.Hour),
+			}
+
+			err := checkPatchData(incoming, stored)
+
+			if tc.expectedErr != nil {
+				require.ErrorIs(t, err, tc.expectedErr)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// TestCheckPatchDataTypeChangeForbidden verifies that PATCH rejects any attempt
+// to change the event type.
+func TestCheckPatchDataTypeChangeForbidden(t *testing.T) {
+	impact := 2
+	stored := &db.Incident{
+		Type:   event.TypeIncident,
+		Impact: &impact,
+	}
+
+	testCases := []struct {
+		name        string
+		incomingTyp string
+		expectError bool
+	}{
+		{
+			name:        "type omitted is valid",
+			incomingTyp: "",
+			expectError: false,
+		},
+		{
+			name:        "unchanged type is valid",
+			incomingTyp: event.TypeIncident,
+			expectError: false,
+		},
+		{
+			name:        "incident to maintenance returns ErrIncidentPatchTypeForbidden",
+			incomingTyp: event.TypeMaintenance,
+			expectError: true,
+		},
+		{
+			name:        "incident to info returns ErrIncidentPatchTypeForbidden",
+			incomingTyp: event.TypeInformation,
+			expectError: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			incoming := &PatchIncidentData{
+				Status: event.IncidentDetected,
+				Type:   tc.incomingTyp,
+			}
+			err := checkPatchData(incoming, stored)
+			if tc.expectError {
+				require.Error(t, err)
+				assert.Equal(t, errors.ErrIncidentPatchTypeForbidden, err)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
+// TestPatchEventTypeChangeHandler verifies that PATCH /v2/events/:eventID returns HTTP 400
+// when the request tries to change the event type.
+func TestPatchEventTypeChangeHandler(t *testing.T) {
+	impact := 2
+	testTime := time.Now().UTC().Add(-time.Hour)
+	storedIncident := &db.Incident{
+		ID:        112,
+		Text:      &[]string{"Test Incident"}[0],
+		Impact:    &impact,
+		Type:      event.TypeIncident,
+		StartDate: &testTime,
+	}
+
+	r := initRouterWithStoredEvent(t, storedIncident)
+
+	updateDate := time.Now().UTC().Format(time.RFC3339)
+	body := fmt.Sprintf(
+		`{"status":"detecting","message":"test message","update_date":%q,"type":"maintenance"}`,
+		updateDate,
+	)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodPatch, "/v2/events/112", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+// TestPatchEventDescriptionTooLongHandler verifies that PATCH /v2/events/:eventID returns HTTP 400
+// when the incoming description exceeds the 1500-character maximum.
+func TestPatchEventDescriptionTooLongHandler(t *testing.T) {
+	impact := 2
+	testTime := time.Now().UTC().Add(-time.Hour)
+	storedIncident := &db.Incident{
+		ID:        111,
+		Text:      &[]string{"Test Incident"}[0],
+		Impact:    &impact,
+		Type:      event.TypeIncident,
+		StartDate: &testTime,
+	}
+
+	r := initRouterWithStoredEvent(t, storedIncident)
+
+	overLongDesc := strings.Repeat("a", 1501)
+	updateDate := time.Now().UTC().Format(time.RFC3339)
+	body := fmt.Sprintf(
+		`{"status":"detecting","message":"test message","update_date":%q,"description":%q}`,
+		updateDate, overLongDesc,
+	)
+
+	w := httptest.NewRecorder()
+	req, _ := http.NewRequest(http.MethodPatch, "/v2/events/111", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	assert.JSONEq(t, `{"errMsg":"event description should be 1500 characters or fewer"}`, w.Body.String())
+}
+
 func TestCheckPatchDataResolvedAgainstStartDate(t *testing.T) {
 	start := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	impact := 2
@@ -381,119 +559,4 @@ func TestCheckPatchDataEndDateAgainstStartDate(t *testing.T) {
 			assert.NoError(t, err)
 		})
 	}
-}
-
-// TestCheckPatchDataTypeChangeForbidden verifies that PATCH rejects any attempt
-// to change the event type.
-func TestCheckPatchDataTypeChangeForbidden(t *testing.T) {
-	impact := 2
-	stored := &db.Incident{
-		Type:   event.TypeIncident,
-		Impact: &impact,
-	}
-
-	testCases := []struct {
-		name        string
-		incomingTyp string
-		expectError bool
-	}{
-		{
-			name:        "type omitted is valid",
-			incomingTyp: "",
-			expectError: false,
-		},
-		{
-			name:        "unchanged type is valid",
-			incomingTyp: event.TypeIncident,
-			expectError: false,
-		},
-		{
-			name:        "incident to maintenance returns ErrIncidentPatchTypeForbidden",
-			incomingTyp: event.TypeMaintenance,
-			expectError: true,
-		},
-		{
-			name:        "incident to info returns ErrIncidentPatchTypeForbidden",
-			incomingTyp: event.TypeInformation,
-			expectError: true,
-		},
-	}
-
-	for _, tc := range testCases {
-		t.Run(tc.name, func(t *testing.T) {
-			incoming := &PatchIncidentData{
-				Status: event.IncidentDetected,
-				Type:   tc.incomingTyp,
-			}
-			err := checkPatchData(incoming, stored)
-			if tc.expectError {
-				require.Error(t, err)
-				assert.Equal(t, errors.ErrIncidentPatchTypeForbidden, err)
-				return
-			}
-			assert.NoError(t, err)
-		})
-	}
-}
-
-// TestPatchEventTypeChangeHandler verifies that PATCH /v2/events/:eventID returns HTTP 400
-// when the request tries to change the event type.
-func TestPatchEventTypeChangeHandler(t *testing.T) {
-	impact := 2
-	testTime := time.Now().UTC().Add(-time.Hour)
-	storedIncident := &db.Incident{
-		ID:        112,
-		Text:      &[]string{"Test Incident"}[0],
-		Impact:    &impact,
-		Type:      event.TypeIncident,
-		StartDate: &testTime,
-	}
-
-	r := initRouterWithStoredEvent(t, storedIncident)
-
-	updateDate := time.Now().UTC().Format(time.RFC3339)
-	body := fmt.Sprintf(
-		`{"status":"detecting","message":"test message","update_date":%q,"type":"maintenance"}`,
-		updateDate,
-	)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodPatch, "/v2/events/112", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-
-	r.ServeHTTP(w, req)
-
-	require.Equal(t, http.StatusBadRequest, w.Code)
-}
-
-// TestPatchEventDescriptionTooLongHandler verifies that PATCH /v2/events/:eventID returns HTTP 400
-// when the incoming description exceeds the 1500-character maximum.
-func TestPatchEventDescriptionTooLongHandler(t *testing.T) {
-	impact := 2
-	testTime := time.Now().UTC().Add(-time.Hour)
-	storedIncident := &db.Incident{
-		ID:        111,
-		Text:      &[]string{"Test Incident"}[0],
-		Impact:    &impact,
-		Type:      event.TypeIncident,
-		StartDate: &testTime,
-	}
-
-	r := initRouterWithStoredEvent(t, storedIncident)
-
-	overLongDesc := strings.Repeat("a", 1501)
-	updateDate := time.Now().UTC().Format(time.RFC3339)
-	body := fmt.Sprintf(
-		`{"status":"detecting","message":"test message","update_date":%q,"description":%q}`,
-		updateDate, overLongDesc,
-	)
-
-	w := httptest.NewRecorder()
-	req, _ := http.NewRequest(http.MethodPatch, "/v2/events/111", strings.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-
-	r.ServeHTTP(w, req)
-
-	require.Equal(t, http.StatusBadRequest, w.Code)
-	assert.JSONEq(t, `{"errMsg":"event description should be 1500 characters or fewer"}`, w.Body.String())
 }

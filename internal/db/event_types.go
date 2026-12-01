@@ -26,7 +26,7 @@ func (db *DB) getEventsByType(
 		incidents = append(incidents, incidentFromEnt(row))
 	}
 
-	grouped, err := db.statusesByIncident(ctx, incidentIDs(rows))
+	grouped, err := statusesByIncident(ctx, db.e, incidentIDs(rows))
 	if err != nil {
 		return nil, err
 	}
