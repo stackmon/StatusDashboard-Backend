@@ -181,6 +181,33 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/AvailabilitySummary"
+              example:
+                window:
+                  start: "2026-06-01T00:00:00Z"
+                  end: "2026-11-12T15:30:45Z"
+                  months: 6
+                percentage: 99.91667
+                components_total: 3
+                components_affected: 1
+                monthly:
+                  - year: 2026
+                    month: 11
+                    percentage: 100
+                  - year: 2026
+                    month: 10
+                    percentage: 100
+                  - year: 2026
+                    month: 9
+                    percentage: 99.5
+                  - year: 2026
+                    month: 8
+                    percentage: 100
+                  - year: 2026
+                    month: 7
+                    percentage: 100
+                  - year: 2026
+                    month: 6
+                    percentage: 100
   /v2/incidents:
     get:
       deprecated: true
